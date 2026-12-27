@@ -2,6 +2,7 @@
 import argparse
 import base64
 import csv
+from contextlib import ExitStack
 import hashlib
 import json
 import os
@@ -9,6 +10,8 @@ from pathlib import Path
 import re
 import stat
 import sys
+import zipfile
+import zlib
 
 
 def kind(path):
@@ -68,21 +71,102 @@ def read_claims(root):
     return claims, count, skipped
 
 
+def stream_hash(stream):
+    digest = hashlib.sha256()
+    for block in iter(lambda: stream.read(131072), b""):
+        digest.update(block)
+    return "sha256=" + base64.urlsafe_b64encode(digest.digest()).decode().rstrip("=")
+
+
 def fingerprint(root, path):
     current = root
     try:
-        for part in path.parts:
+        for index, part in enumerate(path.parts):
             current = current / part
             mode = kind(current)
+            if index + 1 < len(path.parts) and not stat.S_ISDIR(mode):
+                raise ValueError(f"Expected a directory: {current.name}")
         if not stat.S_ISREG(mode):
             raise ValueError(f"Expected a regular file: {path}")
-        digest = hashlib.sha256()
         with current.open("rb") as stream:
-            for block in iter(lambda: stream.read(131072), b""):
-                digest.update(block)
-        return "sha256=" + base64.urlsafe_b64encode(digest.digest()).decode().rstrip("=")
+            return stream_hash(stream)
     except FileNotFoundError:
         return None
+
+
+def destinations(archive):
+    metadata = [name.split("/")[0] for name in archive.namelist()
+                if name.count("/") == 1 and name.endswith(".dist-info/WHEEL")]
+    if len(metadata) != 1:
+        raise ValueError("Expected one wheel metadata directory")
+    data = metadata[0][:-len(".dist-info")] + ".data"
+    for entry in archive.infolist():
+        name = entry.orig_filename
+        if not name or "\0" in name or "\\" in name or ":" in name:
+            raise ValueError("Unsupported wheel member name")
+        if name.endswith("/"):
+            continue
+        parts = name.split("/")
+        if any(part in ("", ".", "..") for part in parts):
+            raise ValueError("Invalid wheel path")
+        if parts[0].endswith(".data"):
+            if parts[0] != data or len(parts) < 3:
+                raise ValueError("Unexpected wheel data directory")
+            if parts[1] in ("scripts", "headers", "data"):
+                yield None, entry
+                continue
+            if parts[1] not in ("purelib", "platlib"):
+                raise ValueError("Unknown wheel installation scheme")
+            parts = parts[2:]
+        if stat.S_IFMT(entry.external_attr >> 16) not in (0, stat.S_IFREG):
+            raise ValueError("Expected regular wheel members")
+        yield Path(*parts), entry
+
+
+def preflight(directory, wheels):
+    root = Path(directory).resolve(strict=True) if directory else None
+    claims, count, skipped = read_claims(root) if root else ({}, 0, 0)
+    pending = {}
+    excluded = 0
+    rows = []
+    with ExitStack() as stack:
+        names = set()
+        for wheel in wheels:
+            label = Path(wheel).name
+            if label in names:
+                raise ValueError("Use distinct wheel filenames")
+            names.add(label)
+            archive = stack.enter_context(zipfile.ZipFile(wheel))
+            for path, entry in destinations(archive):
+                if path is None:
+                    excluded += 1
+                    continue
+                if relative(root or Path.cwd(), str(path)) != path:
+                    raise ValueError("Ambiguous wheel destination")
+                group = pending.setdefault(path, {})
+                if label in group:
+                    raise ValueError(f"Duplicate wheel destination: {path}")
+                group[label] = (archive, entry)
+
+        for path, group in sorted(pending.items()):
+            if any(parent in pending for parent in path.parents):
+                raise ValueError(f"File blocks wheel directory: {path}")
+            owners = sorted(claims.get(path, {}))
+            actual = fingerprint(root, path) if root else None
+            if not owners and actual is None and len(group) == 1:
+                continue
+            hashes = set()
+            if actual is not None:
+                hashes.add(actual)
+            for archive, entry in group.values():
+                with archive.open(entry) as stream:
+                    hashes.add(stream_hash(stream))
+            state = "different" if len(hashes) > 1 else "same"
+            if actual is None and len(group) == 1:
+                state = "missing"
+            rows.append(dict(path=path.as_posix(), installed=owners, incoming=sorted(group),
+                             present=actual is not None if root else None, content=state))
+    return dict(records=count, external_rows=skipped, excluded_members=excluded, overlaps=rows)
 
 
 def scan(directory):
@@ -108,12 +192,15 @@ def scan(directory):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("directory", help="one trusted site-packages directory")
+    parser.add_argument("directory", nargs="?", help="one trusted site-packages directory")
+    parser.add_argument("--wheel", action="append", help="preview incoming wheel files, repeatable")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
+    if not args.directory and len(args.wheel or []) < 2:
+        parser.error("Supply a site directory or at least two wheels")
     try:
-        report = scan(args.directory)
-    except (OSError, ValueError, RuntimeError, csv.Error) as exc:
+        report = preflight(args.directory, args.wheel) if args.wheel else scan(args.directory)
+    except (OSError, ValueError, RuntimeError, csv.Error, zipfile.BadZipFile, zlib.error, EOFError) as exc:
         print(ascii(str(exc)), file=sys.stderr)
         return 2
     if args.json:
@@ -121,8 +208,14 @@ def main():
     else:
         for item in report["overlaps"]:
             print(ascii(item["path"]))
+            if args.wheel:
+                print(" ", item["content"], "installed:", ascii(item["installed"]),
+                      "incoming:", ascii(item["incoming"]), "present:", item["present"])
+                continue
             for owner, status in item["owners"].items():
                 print(" ", status, ascii(owner))
+        if args.wheel:
+            print("Excluded wheel members:", report["excluded_members"])
         print("Records:", report["records"], "External rows:", report["external_rows"],
               "Overlaps:", len(report["overlaps"]))
     return int(bool(report["overlaps"]))

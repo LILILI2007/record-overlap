@@ -45,7 +45,35 @@ which installer wrote it. Check your dependency set and reproduce the
 install in a fresh environment before removing either owner. Reinstall
 the intended distribution in a clean environment if a file is lost.
 
-## Results and limits
+## Preview a wheel install
+
+Compare two or more local wheels, or check one or more wheels against
+an existing installation containing at least one RECORD. For example,
+substitute your own wheel filenames in either command.
+
+```sh
+python -I -S record_overlap.py --wheel a.whl --wheel b.whl --json
+python -I -S record_overlap.py .venv/Lib/site-packages --wheel b.whl
+```
+
+Only destinations touched by incoming wheels are reported in this mode.
+Each overlap lists the relative `path`, `incoming` wheel filenames,
+`installed` RECORD owners and whether the file is `present` on disk
+(`null` without an installation). An existing file with no owner also
+counts. The `content` field compares incoming bytes and any existing
+file. It reads `same` or `different`, or `missing` for a single incoming
+file with an absent but claimed destination. Identical files still share
+an uninstall risk. Upgrading a package can cause expected overlaps.
+
+Use trusted wheels with distinct filenames. The preview reads ZIP members
+without extracting them and assumes wheel roots and both
+[purelib and platlib](https://packaging.python.org/en/latest/specifications/binary-distribution-format/)
+share one site directory. It counts skipped scripts, headers and data
+scheme files in `excluded_members`. It does not model generated files
+such as launchers and bytecode, installer rewrites, dependency resolution
+or removal of old versions. It does not validate the entire archive.
+
+## Installed scan results and general limits
 
 * Exit 0 means no overlapping in-scope claims. Exit 1 means overlap,
   even if every owner matches. Exit 2 means an inspection or usage

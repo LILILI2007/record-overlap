@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
 
 import record_overlap as ro
 
@@ -37,6 +38,61 @@ class RecordTests(unittest.TestCase):
             self.assertFalse(p.stdout)
             self.assertTrue(p.stderr)
         return p.stdout
+
+    def wheel(self, name, files):
+        path = self.root.parent / (name + ".whl")
+        with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as z:
+            z.writestr(name + "-1.dist-info/WHEEL", b"Wheel-Version: 1.0\n")
+            for key, value in files.items():
+                z.writestr(key, value)
+        return str(path)
+
+    def test_pair(self):
+        a = self.wheel("a", {"a-1.data/purelib/pkg/mod.py": b"a", "data": b"x"})
+        b = self.wheel("b", {"b-1.data/platlib/pkg/mod.py": b"b", "data": b"x",
+                             "b-1.data/scripts/absent": b"x"})
+        p = subprocess.run([sys.executable, ro.__file__, "--json", "--wheel", a, "--wheel", b],
+                           capture_output=True)
+        self.assertEqual(p.returncode, 1, p.stderr)
+        report = json.loads(p.stdout)
+        self.assertEqual(report["excluded_members"], 1)
+        rows = report["overlaps"]
+        self.assertEqual([(r["path"], r["content"]) for r in rows],
+                         [("data", "same"), ("pkg/mod.py", "different")])
+        self.assertIsNone(rows[0]["present"])
+
+    def test_installed_and_unclaimed(self):
+        self.record("a", ["lost", "", ""], ["owned", digest(b"old"), 3])
+        (self.root / "owned").write_bytes(b"old")
+        (self.root / "orphan").write_bytes(b"same")
+        wheel = self.wheel("b", {"owned": b"new", "orphan": b"same", "lost": b"x"})
+        rows = json.loads(self.cli(1, "--wheel", wheel, "--json"))["overlaps"]
+        self.assertEqual([r["content"] for r in rows], ["missing", "same", "different"])
+        self.assertEqual(rows[1]["installed"], [])
+        self.assertTrue(rows[1]["present"])
+        self.assertEqual(rows[2]["installed"], ["a.dist-info"])
+        self.assertEqual((self.root / "owned").read_bytes(), b"old")
+        self.assertFalse((self.root / "lost").exists())
+
+    def test_installed_file_blocks_directory(self):
+        self.record("a", ["pkg", "", ""])
+        (self.root / "pkg").write_bytes(b"x")
+        self.cli(2, "--wheel", self.wheel("b", {"pkg/b.py": b""}))
+
+    def test_no_overlap(self):
+        self.record("a", ["pkg/a.py", "", ""])
+        self.cli(0, "--wheel", self.wheel("b", {"pkg/b.py": b""}))
+
+    def test_malformed_wheel(self):
+        self.record("a", ["x", "", ""])
+        for files in ({"../x": b""}, {"x": b"", "b-1.data/purelib/x": b""},
+                      {"dir": b"", "dir/x": b""}, {"b-1.data/bogus/x": b""}):
+            self.cli(2, "--wheel", self.wheel("b", files))
+
+    def test_duplicate_wheel(self):
+        self.record("a", ["x", "", ""])
+        wheel = self.wheel("b", {})
+        self.cli(2, "--wheel", wheel, "--wheel", wheel)
 
     def test_overlap(self):
         name = "comma, 中文.py"
