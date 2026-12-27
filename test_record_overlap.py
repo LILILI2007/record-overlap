@@ -178,6 +178,26 @@ class RecordTests(unittest.TestCase):
         self.assertEqual(json.loads(self.cli(0, "--json")),
                          dict(records=2, external_rows=2, overlaps=[]))
 
+    def test_missing_site(self):
+        self.record("a", ["pkg/mod.py", "", ""], ["data", "", ""], ["../bin/other", "", ""])
+        (self.root / "data").write_bytes(b"ok")
+        self.cli(0)
+        report = json.loads(self.cli(1, "--missing", "--json"))
+        self.assertEqual(report["missing_files"], [dict(path="pkg/mod.py", owner="a.dist-info")])
+        self.assertIn(b"Missing file", self.cli(1, "--missing"))
+        self.cli(2, "--missing", "--wheel", self.wheel("b", {}))
+
+    def test_skip_optional_cache(self):
+        self.record("a", ["__pycache__/m.pyc", "", ""], ["old.pyo", "", ""])
+        self.cli(0, "--missing")
+
+    def test_missing_shared_once(self):
+        for name in "ab":
+            self.record(name, ["lost", "", ""])
+        report = json.loads(self.cli(1, "--missing", "--json"))
+        self.assertEqual(report["missing_files"], [])
+        self.assertEqual(len(report["overlaps"]), 1)
+
     def test_scripts(self):
         scripts = self.root.parent / "bin"
         scripts.mkdir()

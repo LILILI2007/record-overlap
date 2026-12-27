@@ -119,6 +119,21 @@ Missing shared scripts appear only in `script_overlaps`. A match identifies
 the recorded bytes, not whether the command will work. If a script is
 missing, check its remaining owner in a fresh environment.
 
+## Diagnose files lost after an uninstall
+
+```sh
+python -I -S record_overlap.py .venv/Lib/site-packages --missing --scripts-dir .venv/Scripts
+```
+
+Once one distribution is removed, a shared module may disappear while
+the remaining distribution still records it. Add `--missing` to an installed
+scan to check single-owner site files for existence. JSON adds
+`missing_files` entries with `path` and `owner`. These cause exit 1.
+Missing shared paths remain in `overlaps`. This can take longer because
+each path is checked. Single-owner `.pyc` and `.pyo` files are skipped
+even for bytecode-only packages. A missing file alone cannot identify the
+cause. Files absent from all remaining records cannot be detected.
+
 ## Installed scan results and general limits
 
 * Exit 0 means no overlapping in-scope claims. Exit 1 means overlap,
@@ -144,5 +159,17 @@ missing, check its remaining owner in a fresh environment.
   scope. This checks ownership conflicts, not package authenticity or
   dependency compatibility.
 
-Run `python -m unittest -v` from the extracted directory for the tests.
-Tested on Windows with Python 3.9, 3.11, 3.12 and 3.14. MIT license.
+## Verify locally
+
+Run `python -m unittest -v` from the extracted directory. For an optional
+offline integration test, run `python -I verify_install.py` with a Python
+installation that includes venv and ensurepip. This creates a temporary
+environment, builds two tiny wheels, installs them with bundled pip and
+runs their generated demo command. It checks the preview, recorded hashes
+and detection of files lost after uninstalling the first wheel. The
+temporary environment is removed on normal exit. Installers that reject
+overwrites may fail this reproduction.
+
+On Windows with Python 3.9, 3.11, 3.12 and 3.14 (bundled pip 22.0.4,
+24.0, 26.3 and 26.1.2 respectively), both the module and launcher
+disappeared after uninstall. MIT license.
