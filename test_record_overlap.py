@@ -178,6 +178,52 @@ class RecordTests(unittest.TestCase):
         self.assertEqual(json.loads(self.cli(0, "--json")),
                          dict(records=2, external_rows=2, overlaps=[]))
 
+    def test_scripts(self):
+        scripts = self.root.parent / "bin"
+        scripts.mkdir()
+        exe = scripts / "run"
+        exe.write_bytes(b"active")
+        self.record("a", ["../bin/run", digest(b"old"), 3])
+        self.record("b", [str(exe), digest(b"active"), 6])
+        self.cli(0)
+        report = json.loads(self.cli(1, "--scripts-dir", scripts, "--json"))
+        self.assertEqual(report["external_rows"], 2)
+        self.assertEqual(report["script_overlaps"], [
+            dict(path="run", owners={"a.dist-info": "different", "b.dist-info": "match"})])
+        self.assertEqual(exe.read_bytes(), b"active")
+
+    def test_missing_single_script(self):
+        scripts = self.root.parent / "bin"
+        scripts.mkdir()
+        self.record("a", ["../bin/missing", "", ""], ["../bin/ok", "", ""])
+        (scripts / "ok").touch()
+        report = json.loads(self.cli(1, "--scripts-dir", scripts, "--json"))
+        self.assertEqual(report["missing_scripts"], [dict(path="missing", owner="a.dist-info")])
+        self.assertEqual(report["script_overlaps"], [])
+
+    def test_missing_shared_script(self):
+        scripts = self.root.parent / "bin"
+        scripts.mkdir()
+        for name in "ab":
+            self.record(name, ["../bin/missing", "", ""])
+        out = self.cli(1, "--scripts-dir", scripts)
+        self.assertEqual(out.count(b"missing "), 2)
+
+    def test_scripts_scope(self):
+        scripts = self.root.parent / "bin"
+        scripts.mkdir()
+        for name in "ab":
+            self.record(name, ["../other/run", "", ""], ["../bin/sub/run", "", ""])
+        self.cli(0, "--scripts-dir", scripts)
+        self.cli(2, "--scripts-dir", self.root)
+        self.cli(2, "--scripts-dir", scripts, "--wheel", self.wheel("c", {}))
+
+    def test_script_directory(self):
+        scripts = self.root.parent / "bin"
+        (scripts / "run").mkdir(parents=True)
+        self.record("a", ["../bin/run", "", ""])
+        self.cli(2, "--scripts-dir", scripts)
+
     def test_absolute_inside(self):
         self.record("a", [str(self.root / "x"), "", ""])
         self.record("b", ["x", "", ""])

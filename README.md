@@ -95,6 +95,30 @@ This compares declared names only. It cannot tell which executable is
 active, account for installer-specific aliases or detect unrelated
 programs on PATH. Consider separate environments for competing commands.
 
+## Identify a shared or missing launcher
+
+For an installed environment, pass its trusted scripts directory explicitly.
+For example, if a command changed after an install or disappeared after an
+uninstall, run one of these commands.
+
+```sh
+python -I -S record_overlap.py .venv/Lib/site-packages --scripts-dir .venv/Scripts --commands
+python3 -I -S record_overlap.py .venv/lib/python3.12/site-packages --scripts-dir .venv/bin --json
+```
+
+This matches [RECORD paths](https://packaging.python.org/en/latest/specifications/recording-installed-packages/)
+against direct children of the resolved scripts directory, outside the site
+root. A filename match in another directory does not count. The tool checks
+existence for single claims and compares SHA-256 for competing claims.
+It never runs the launchers or searches PATH. Use without `--wheel`.
+
+JSON adds `script_overlaps` (script filenames with the same owner statuses
+as shared modules) and `missing_scripts` (missing single claims with
+`path` and `owner`). Either list being nonempty causes exit 1.
+Missing shared scripts appear only in `script_overlaps`. A match identifies
+the recorded bytes, not whether the command will work. If a script is
+missing, check its remaining owner in a fresh environment.
+
 ## Installed scan results and general limits
 
 * Exit 0 means no overlapping in-scope claims. Exit 1 means overlap,
@@ -114,7 +138,8 @@ programs on PATH. Consider separate environments for competing commands.
 * Paths are normalized lexically according to the host Python platform.
   Windows comparisons fold case. Filesystem aliases and hard links with
   different names are not grouped. Outside paths such as launcher scripts
-  in bin or Scripts are counted and skipped. Legacy egg metadata, files
+  in bin or Scripts are counted in `external_rows` and skipped unless
+  selected by `--scripts-dir`. Legacy egg metadata, files
   with no RECORD claims, and overlap between separate roots are outside
   scope. This checks ownership conflicts, not package authenticity or
   dependency compatibility.

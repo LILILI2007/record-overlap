@@ -64,7 +64,7 @@ def command_conflicts(commands, preview):
             if len(items) > 1 and (not preview or any(i["incoming"] for i in items))]
 
 
-def read_claims(root, commands=None):
+def read_claims(root, commands=None, scripts=None, script_claims=None):
     claims = {}
     skipped = count = 0
     for folder in sorted(root.iterdir()):
@@ -90,10 +90,17 @@ def read_claims(root, commands=None):
                     raise ValueError(f"Invalid RECORD row in {folder.name}")
                 name, digest, _ = row
                 path = relative(root, name)
+                bucket = claims
                 if path is None:
                     skipped += 1
-                    continue
-                owners = claims.setdefault(path, {})
+                    if scripts is None:
+                        continue
+                    destination = Path(os.path.abspath(root / name))
+                    if destination.parent != scripts:
+                        continue
+                    path = destination.relative_to(scripts)
+                    bucket = script_claims
+                owners = bucket.setdefault(path, {})
                 if folder.name in owners:
                     raise ValueError(f"Repeated path in {folder.name}: {path}")
                 if digest.startswith("sha256=") and not re.fullmatch(r"sha256=[A-Za-z0-9_-]{43}", digest):
@@ -204,9 +211,7 @@ def preflight(directory, wheels, commands=None):
     return dict(records=count, external_rows=skipped, excluded_members=excluded, overlaps=rows)
 
 
-def scan(directory, commands=None):
-    root = Path(directory).resolve(strict=True)
-    claims, count, skipped = read_claims(root, commands)
+def compare_claims(root, claims):
     overlaps = []
     for path, owners in sorted(claims.items()):
         if len(owners) < 2:
@@ -222,7 +227,31 @@ def scan(directory, commands=None):
                 status = "match" if actual == expected else "different"
             statuses[owner] = status
         overlaps.append(dict(path=path.as_posix(), owners=statuses))
-    return dict(records=count, external_rows=skipped, overlaps=overlaps)
+    return overlaps
+
+
+def scan(directory, commands=None, scripts_dir=None):
+    root = Path(directory).resolve(strict=True)
+    scripts = Path(scripts_dir).resolve(strict=True) if scripts_dir is not None else None
+    if scripts is not None:
+        if not scripts.is_dir() or scripts == root or root in scripts.parents:
+            raise ValueError("Expected a scripts directory outside the site directory")
+    script_claims = {}
+    claims, count, skipped = read_claims(root, commands, scripts, script_claims)
+    report = dict(records=count, external_rows=skipped, overlaps=compare_claims(root, claims))
+    if scripts is not None:
+        report["script_overlaps"] = compare_claims(scripts, script_claims)
+        missing = []
+        for path, owners in sorted(script_claims.items()):
+            if len(owners) != 1:
+                continue
+            try:
+                if not stat.S_ISREG(kind(scripts / path)):
+                    raise ValueError(f"Expected a regular script: {path}")
+            except FileNotFoundError:
+                missing.append(dict(path=path.as_posix(), owner=next(iter(owners))))
+        report["missing_scripts"] = missing
+    return report
 
 
 def main():
@@ -232,7 +261,10 @@ def main():
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--commands", action="store_true",
                         help="also compare console and GUI script declarations")
+    parser.add_argument("--scripts-dir", help="check installed RECORD overlaps in Scripts or bin")
     args = parser.parse_args()
+    if args.scripts_dir is not None and args.wheel:
+        parser.error("--scripts-dir requires an installed scan without wheels")
     if not args.directory and len(args.wheel or []) < 2:
         parser.error("Supply a site directory or at least two wheels")
     try:
@@ -240,7 +272,7 @@ def main():
         if args.wheel:
             report = preflight(args.directory, args.wheel, commands)
         else:
-            report = scan(args.directory, commands)
+            report = scan(args.directory, commands, args.scripts_dir)
         if args.commands:
             report["command_conflicts"] = command_conflicts(commands, args.wheel)
     except (OSError, ValueError, RuntimeError, csv.Error, zipfile.BadZipFile,
@@ -250,6 +282,14 @@ def main():
     if args.json:
         print(json.dumps(report, indent=2))
     else:
+        for item in report.get("missing_scripts", []):
+            print("Missing script:", ascii(item["path"]), ascii(item["owner"]))
+        for item in report.get("script_overlaps", []):
+            print("Script:", ascii(item["path"]))
+            for owner, status in item["owners"].items():
+                print(" ", status, ascii(owner))
+        if args.scripts_dir is not None:
+            print("Script overlaps:", len(report["script_overlaps"]))
         for conflict in report.get("command_conflicts", []):
             print("Command:", ascii(conflict["command"]))
             for item in conflict["declarations"]:
@@ -269,7 +309,8 @@ def main():
             print("Command conflicts:", len(report["command_conflicts"]))
         print("Records:", report["records"], "External rows:", report["external_rows"],
               "Overlaps:", len(report["overlaps"]))
-    return int(bool(report["overlaps"] or report.get("command_conflicts")))
+    findings = ("overlaps", "command_conflicts", "script_overlaps", "missing_scripts")
+    return int(any(report.get(key) for key in findings))
 
 
 if __name__ == "__main__":
