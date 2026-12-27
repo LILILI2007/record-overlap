@@ -1,4 +1,4 @@
-"""Optional offline smoke test with two generated wheels and a disposable venv."""
+"""Optional offline smoke tests with generated wheels and a disposable venv."""
 import base64
 import csv
 import hashlib
@@ -12,17 +12,22 @@ import tempfile
 import zipfile
 
 
-def build(folder, name):
-    dist = name + "-1.0.dist-info/"
+def build(folder, name, version="1.0", *, split=False):
+    dist = f"{name}-{version}.dist-info/"
+    command = "split-demo-cmd" if split else "record-overlap-demo"
     files = {
         name + ".py": f"def main(): print('{name}')\n",
-        "demo_shared/module.py": f"value = '{name}'\n",
-        "demo_shared/data.txt": "same",
-        dist + "METADATA": f"Metadata-Version: 2.1\nName: {name}\nVersion: 1.0\n",
+        dist + "METADATA": f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n",
         dist + "WHEEL": "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
-        dist + "entry_points.txt": f"[console_scripts]\nrecord-overlap-demo = {name}:main\n",
     }
-    wheel = folder / f"{name}-1.0-py3-none-any.whl"
+    if not split:
+        files["demo_shared/module.py"] = f"value = '{name}'\n"
+        files["demo_shared/data.txt"] = "same"
+    if split and version == "2.0":
+        files[dist + "METADATA"] += "Requires-Dist: split-base==1.0\n"
+    else:
+        files[dist + "entry_points.txt"] = f"[console_scripts]\n{command} = {name}:main\n"
+    wheel = folder / f"{name}-{version}-py3-none-any.whl"
     record = io.StringIO()
     writer = csv.writer(record)
     with zipfile.ZipFile(wheel, "w") as archive:
@@ -93,6 +98,29 @@ def smoke(folder):
     if not module.exists():
         require(dict(path="demo_shared/module.py", owner="demo_b-1.0.dist-info")
                 in after["missing_files"], after)
+    # The projects share a command but no module paths. Remove the earlier
+    # fixture first so its missing launcher cannot affect this check.
+    run(*pip, "uninstall", "-y", "demo_b")
+    old = build(folder, "split_demo", split=True)
+    new = build(folder, "split_demo", "2.0", split=True)
+    base = build(folder, "split_base", split=True)
+    install = [*pip, "install", "--no-index", "--find-links", folder]
+    run(*install, old)
+    command = scripts / ("split-demo-cmd.exe" if windows else "split-demo-cmd")
+    require(run(command) == b"split_demo", old.name)
+    preview = inspect(site, "--upgrade", "--wheel", new, "--wheel", base)
+    require(not preview["overlaps"] and not preview["command_conflicts"], preview)
+    require([r["command"] for r in preview["command_removal_risks"]] == ["split-demo-cmd"],
+            preview)
+    run(*install, new)
+    run(*pip, "check")
+    print("After split upgrade: launcher present", command.exists())
+    if not command.exists():
+        after = inspect(site, "--scripts-dir", scripts)
+        require(dict(path=command.name, owner="split_base-1.0.dist-info")
+                in after["missing_scripts"], after)
+        run(*install, "--force-reinstall", "--no-deps", base)
+    require(run(command) == b"split_base", base.name)
     print("OK")
 
 

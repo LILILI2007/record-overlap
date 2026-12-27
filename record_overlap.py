@@ -71,6 +71,22 @@ def project(folder):
     return re.sub(r"[-_.]+", "-", name.lower())
 
 
+def upgrade_commands(commands, installed, incoming, removed):
+    """Retain final declarations and flag names an outgoing owner could delete."""
+    risks = []
+    for key, entries in sorted(commands.items()):
+        active = [e for e in entries if e["incoming"] or e["source"] not in removed]
+        commands[key] = active
+        if not active:
+            continue
+        new = {incoming[e["source"]] for e in active if e["incoming"]}
+        losing = [e for e in entries if not e["incoming"] and e["source"] in removed
+                  and installed[e["source"]] not in new]
+        if losing:
+            risks.append(dict(command=key, outgoing=losing, active=active))
+    return risks
+
+
 def read_claims(root, commands=None, scripts=None, script_claims=None, projects=None):
     claims = {}
     skipped = count = 0
@@ -218,8 +234,7 @@ def preflight(directory, wheels, commands=None, upgrade=False):
             replacing = set(incoming.values())
             removed = {owner for owner, key in installed.items() if key in replacing}
             if commands is not None:
-                for key, entries in commands.items():
-                    commands[key] = [e for e in entries if e["incoming"] or e["source"] not in removed]
+                risks = upgrade_commands(commands, installed, incoming, removed)
             for path, owners in sorted(claims.items()):
                 if path in pending or len(owners) < 2:
                     continue
@@ -256,6 +271,8 @@ def preflight(directory, wheels, commands=None, upgrade=False):
     report = dict(records=count, external_rows=skipped, excluded_members=excluded, overlaps=rows)
     if upgrade:
         report.update(replaced=sorted(removed), dropped_shared=dropped)
+        if commands is not None:
+            report["command_removal_risks"] = risks
     return report
 
 
@@ -354,6 +371,12 @@ def main():
                 print(" ", status, ascii(owner))
         if args.scripts_dir is not None:
             print("Script overlaps:", len(report["script_overlaps"]))
+        for risk in report.get("command_removal_risks", []):
+            print("Command removal risk:", ascii(risk["command"]))
+            for role in ("outgoing", "active"):
+                for item in risk[role]:
+                    print(" ", role, ascii(item["source"]), ascii(item["name"]),
+                          "->", ascii(item["target"]))
         for conflict in report.get("command_conflicts", []):
             print("Command:", ascii(conflict["command"]))
             for item in conflict["declarations"]:
@@ -376,7 +399,7 @@ def main():
         print("Records:", report["records"], "External rows:", report["external_rows"],
               "Overlaps:", len(report["overlaps"]))
     findings = ("overlaps", "command_conflicts", "script_overlaps", "missing_scripts",
-                "missing_files", "dropped_shared")
+                "missing_files", "dropped_shared", "command_removal_risks")
     return int(any(report.get(key) for key in findings))
 
 

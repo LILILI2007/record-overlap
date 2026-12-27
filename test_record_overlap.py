@@ -86,6 +86,42 @@ class RecordTests(unittest.TestCase):
         wheel = self.wheel("a", {"a.py": b"", "a-1.dist-info/entry_points.txt": text})
         self.cli(0, "--upgrade", "--commands", "--wheel", wheel)
 
+    def test_move_command_between_projects(self):
+        self.record("a-0", ["a.py", "", ""])
+        (self.root / "a-0.dist-info/entry_points.txt").write_text(
+            "[console_scripts]\ntool = a:main\n", encoding="utf8")
+        a = self.wheel("a", {"a.py": b""})
+        b = self.wheel("b", {"b-1.dist-info/entry_points.txt": "[gui_scripts]\ntool = b:run\n"})
+        args = ["--upgrade", "--wheel", a, "--wheel", b]
+        self.cli(0, *args)
+        self.cli(0, "--upgrade", "--commands", "--wheel", a)
+        result = json.loads(self.cli(1, "--json", "--commands", *args))
+        self.assertEqual(result["command_conflicts"], [])
+        self.assertEqual(result["overlaps"], [])
+        risk, = result["command_removal_risks"]
+        self.assertEqual(risk["outgoing"][0]["source"], "a-0.dist-info")
+        self.assertEqual(risk["active"][0]["target"], "b:run")
+        self.assertIn(b"Command removal risk", self.cli(1, "--commands", *args))
+
+    def test_command_still_claimed_after_upgrade(self):
+        for name in ("a", "b"):
+            self.record(name + "-0", [name + ".py", "", ""])
+            (self.root / (name + "-0.dist-info") / "entry_points.txt").write_text(
+                "[console_scripts]\ntool = demo:main\n", encoding="utf8")
+        a = self.wheel("a", {})
+        result = json.loads(self.cli(1, "--json", "--upgrade", "--commands", "--wheel", a))
+        risk, = result["command_removal_risks"]
+        self.assertEqual(risk["active"][0]["source"], "b-0.dist-info")
+        self.assertFalse(risk["active"][0]["incoming"])
+
+    def test_command_transfer_case(self):
+        self.record("a-0", ["a.py", "", ""])
+        (self.root / "a-0.dist-info/entry_points.txt").write_text(
+            "[console_scripts]\nTool = a:main\n", encoding="utf8")
+        a = self.wheel("a", {})
+        b = self.wheel("b", {"b-1.dist-info/entry_points.txt": "[console_scripts]\ntool = b:run\n"})
+        self.cli(int(os.name == "nt"), "--upgrade", "--commands", "--wheel", a, "--wheel", b)
+
     def test_upgrade_requires_unique_projects(self):
         self.record("a-0", ["a.py", "", ""])
         a = self.wheel("a", {})

@@ -101,8 +101,8 @@ dependencies, compare version numbers or change the installation.
   outgoing and a remaining distribution share a claim. These also cause
   exit 1. A claim does not imply the file still exists.
 
-These are risks, not predictions of installer order. Generated launchers
-and external paths are outside the transfer check. Compare against a clean
+These checks cannot predict installer order. The file comparison excludes
+generated launchers and external paths. Compare against a clean
 install and run `--missing` after upgrading a disposable environment.
 In a local two-wheel split experiment on Windows, all four pip versions
 listed below reported no broken requirements with `pip check` even though
@@ -125,6 +125,23 @@ match. JSON adds `command_conflicts` with a normalized `command` and
 `declarations` showing original name, group, source, target and whether
 each is incoming. Windows groups names case-insensitively. With wheels,
 only conflicts involving an incoming declaration are shown.
+
+### Check whether an upgrade could remove a command
+
+Add `--commands` to the upgrade preview when a CLI moves to a new
+dependency. Even if the final installation declares the command only
+once, uninstalling its previous owner can remove the new launcher.
+
+```sh
+python -I -S record_overlap.py .venv/Lib/site-packages --upgrade --commands --wheel split_demo-2.0-py3-none-any.whl --wheel split_base-1.0-py3-none-any.whl
+```
+
+With both flags, JSON adds `command_removal_risks`. Each entry shows
+the normalized `command`, the `outgoing` declarations that lose that
+name and the `active` declarations that would still need it. These can
+belong to incoming wheels or packages staying installed. Each risk
+causes exit 1. An ordinary replacement keeping its own command and a
+retired command with no other owner do not trigger this check.
 
 This compares declared names only. It cannot tell which executable is
 active, account for installer-specific aliases or detect unrelated
@@ -199,12 +216,16 @@ cause. Files absent from all remaining records cannot be detected.
 Run `python -m unittest -v` from the extracted directory. For an optional
 offline integration test, run `python -I verify_install.py` with a Python
 installation that includes venv and ensurepip. This creates a temporary
-environment, builds two tiny wheels, installs them with bundled pip and
+environment, builds tiny wheels, installs them with bundled pip and
 runs their generated demo command. It checks the preview, recorded hashes
-and detection of files lost after uninstalling the first wheel. The
+and detection of files lost after uninstalling the first wheel. It then
+simulates an upgrade moving a command between two projects with no shared
+module files. If the launcher disappears, the test checks the missing
+claim, reinstalls its new owner locally and runs the restored command. The
 temporary environment is removed on normal exit. Installers that reject
 overwrites may fail this reproduction.
 
 On Windows with Python 3.9, 3.11, 3.12 and 3.14 (bundled pip 22.0.4,
 24.0, 26.3 and 26.1.2 respectively), both the module and launcher
-disappeared after uninstall. MIT license.
+disappeared after uninstall. The separate command also disappeared in
+all four split upgrades despite a successful `pip check`. MIT license.
