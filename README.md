@@ -147,6 +147,43 @@ This compares declared names only. It cannot tell which executable is
 active, account for installer-specific aliases or detect unrelated
 programs on PATH. Consider separate environments for competing commands.
 
+## Check script filenames before distributing a wheel
+
+A wheel can ship a standalone script named `Tool` and a console entry
+point named `tool`. Both need the same filename on a case-insensitive
+POSIX volume. This can break later uninstalls or upgrades, as reported
+in [pip issue 14550](https://github.com/pypa/pip/issues/14550).
+
+```sh
+python -I -S record_overlap.py --wheel example.whl --script-target posix-insensitive
+python -I -S record_overlap.py --wheel a.whl --wheel b.whl --script-target windows --json
+```
+
+This separate mode accepts one or more wheels and checks only script
+destinations. It works without a site directory. Choose the installation
+target independently of the machine running the scanner.
+
+| Target | Generated command filename | Comparison |
+| --- | --- | --- |
+| `posix` | command name | exact |
+| `posix-insensitive` | command name | case folded |
+| `windows` | command name plus `.exe` | case folded |
+
+Raw files under `.data/scripts/` keep their relative names. Following
+[pip 26.3 wrapper filtering](https://github.com/pypa/pip/blob/26.3/src/pip/_internal/operations/install/wheel.py),
+the scanner skips a raw script when its basename matches a declared
+entry point in the same wheel after stripping an optional `.exe`,
+`-script.py` or `.pya` suffix. The suffix check ignores case but the
+entry point comparison is exact.
+
+Exit 1 indicates a collision. JSON reports `script_target`, `script_files`
+(provider count after filtering), `skipped_wrappers` and `script_conflicts`
+with each destination and its providers. Use `--commands` separately for
+the declaration-only comparison. This filename model does not emulate
+filesystem Unicode normalization, PATH lookup, special pip launcher
+aliases, or installer-specific renaming. Windows installations were
+tested locally. POSIX cases were tested with archive fixtures only.
+
 ## Identify a shared or missing launcher
 
 For an installed environment, pass its trusted scripts directory explicitly.

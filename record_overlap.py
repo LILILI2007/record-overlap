@@ -200,6 +200,51 @@ def destinations(archive, commands=None, label=None, projects=None):
         yield Path(*parts), entry
 
 
+def script_preview(wheels, target):
+    """Compare wheel script destinations without applying the host's path rules."""
+    groups = {}
+    labels = set()
+    skipped = 0
+
+    def add(path, kind):
+        key = path if target == "posix" else path.casefold()
+        groups.setdefault(key, []).append(dict(path=path, source=label, kind=kind))
+
+    for wheel in wheels:
+        label = Path(wheel).name
+        if label in labels:
+            raise ValueError("Use distinct wheel filenames")
+        labels.add(label)
+        commands = {}
+        scripts = []
+        with zipfile.ZipFile(wheel) as archive:
+            for path, entry in destinations(archive, commands, label):
+                if path is None:
+                    _, scheme, relative_name = entry.filename.split("/", 2)
+                    if scheme == "scripts":
+                        if stat.S_IFMT(entry.external_attr >> 16) not in (0, stat.S_IFREG):
+                            raise ValueError("Expected regular script files")
+                        scripts.append(relative_name)
+        names = set()
+        for entries in commands.values():
+            for declaration in entries:
+                name = declaration["name"]
+                names.add(name)
+                add(name + (".exe" if target == "windows" else ""), declaration["group"])
+        for script in scripts:
+            # pip drops legacy wrappers by exact entry point name within this wheel.
+            basename = script.rsplit("/", 1)[-1]
+            candidate = re.sub(r"(?i)(?:\.exe|-script\.py|\.pya)\Z", "", basename)
+            if candidate in names:
+                skipped += 1
+                continue
+            add(script, "scripts")
+    conflicts = [dict(destination=key, providers=items)
+                 for key, items in sorted(groups.items()) if len(items) > 1]
+    return dict(script_target=target, skipped_wrappers=skipped,
+                script_files=sum(map(len, groups.values())), script_conflicts=conflicts)
+
+
 def preflight(directory, wheels, commands=None, upgrade=False):
     root = Path(directory).resolve(strict=True) if directory else None
     if upgrade and (not root or not wheels):
@@ -331,6 +376,8 @@ def main():
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--commands", action="store_true",
                         help="also compare console and GUI script declarations")
+    parser.add_argument("--script-target", choices=("posix", "posix-insensitive", "windows"),
+                        help="only compare wheel scripts and generated launcher filenames")
     parser.add_argument("--scripts-dir", help="check installed RECORD overlaps in Scripts or bin")
     parser.add_argument("--missing", action="store_true",
                         help="check missing single-owner site files except .pyc and .pyo")
@@ -339,11 +386,15 @@ def main():
         parser.error("--upgrade requires a site directory and --wheel")
     if (args.scripts_dir is not None or args.missing) and args.wheel:
         parser.error("--scripts-dir and --missing require an installed scan without wheels")
-    if not args.directory and len(args.wheel or []) < 2:
+    if args.script_target and (not args.wheel or args.directory or args.commands):
+        parser.error("--script-target requires only wheels, without --commands or a site directory")
+    if not args.script_target and not args.directory and len(args.wheel or []) < 2:
         parser.error("Supply a site directory or at least two wheels")
     try:
         commands = {} if args.commands else None
-        if args.wheel:
+        if args.script_target:
+            report = script_preview(args.wheel, args.script_target)
+        elif args.wheel:
             report = preflight(args.directory, args.wheel, commands, args.upgrade)
         else:
             report = scan(args.directory, commands, args.scripts_dir, args.missing)
@@ -355,6 +406,12 @@ def main():
         return 2
     if args.json:
         print(json.dumps(report, indent=2))
+    elif args.script_target:
+        for conflict in report["script_conflicts"]:
+            print("Script collision:", ascii(conflict["destination"]))
+            for item in conflict["providers"]:
+                print(" ", item["kind"], ascii(item["path"]), ascii(item["source"]))
+        print("Script files:", report["script_files"], "Skipped wrappers:", report["skipped_wrappers"])
     else:
         if args.upgrade:
             print("Replacing:", ascii(report["replaced"]))
@@ -399,7 +456,7 @@ def main():
         print("Records:", report["records"], "External rows:", report["external_rows"],
               "Overlaps:", len(report["overlaps"]))
     findings = ("overlaps", "command_conflicts", "script_overlaps", "missing_scripts",
-                "missing_files", "dropped_shared", "command_removal_risks")
+                "missing_files", "dropped_shared", "command_removal_risks", "script_conflicts")
     return int(any(report.get(key) for key in findings))
 
 

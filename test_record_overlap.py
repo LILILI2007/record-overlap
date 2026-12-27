@@ -131,6 +131,57 @@ class RecordTests(unittest.TestCase):
         self.record("a-2", ["b.py", "", ""])
         self.cli(2, "--upgrade", "--wheel", a)
 
+    def scripts(self, expected, target, *wheels):
+        args = [sys.executable, "-I", "-S", ro.__file__, "--json", "--script-target", target]
+        for wheel in wheels:
+            args.extend(["--wheel", wheel])
+        proc = subprocess.run(args, capture_output=True)
+        self.assertEqual(proc.returncode, expected, proc.stderr)
+        if expected != 2:
+            return json.loads(proc.stdout)
+
+    def test_script_raw_and_generated(self):
+        wheel = self.wheel("a", {"a-1.data/scripts/Tool": b"raw",
+            "a-1.dist-info/entry_points.txt": "[console_scripts]\ntool = a:main\n"})
+        self.scripts(0, "posix", wheel)
+        self.scripts(0, "windows", wheel)
+        report = self.scripts(1, "posix-insensitive", wheel)
+        conflict, = report["script_conflicts"]
+        self.assertEqual(conflict["destination"], "tool")
+        self.assertEqual({p["path"] for p in conflict["providers"]}, {"Tool", "tool"})
+
+    def test_wrapper_filter_is_local(self):
+        files = {"a-1.data/scripts/tool" + suffix: b"raw"
+                 for suffix in ("", ".EXE", "-script.py", ".pya")}
+        files["a-1.dist-info/entry_points.txt"] = "[gui_scripts]\ntool = a:main\n"
+        a = self.wheel("a", files)
+        b = self.wheel("b", {"b-1.data/scripts/tool.exe": b"raw"})
+        result = self.scripts(1, "windows", a, b)
+        self.assertEqual(result["skipped_wrappers"], 4)
+        self.assertEqual(result["script_files"], 2)
+        self.assertEqual(result["script_conflicts"][0]["destination"], "tool.exe")
+        self.scripts(0, "posix", a, b)
+
+    def test_two_generated_scripts(self):
+        a = self.wheel("a", {"a-1.dist-info/entry_points.txt":
+            "[console_scripts]\nTool = a:main\ntool = a:other\n"})
+        self.scripts(0, "posix", a)
+        self.scripts(1, "windows", a)
+        self.scripts(1, "posix-insensitive", a)
+
+    def test_raw_script_paths(self):
+        a = self.wheel("a", {"a-1.data/scripts/sub/tool": b"x", "a-1.data/scripts/tool": b"y"})
+        b = self.wheel("b", {"b-1.data/scripts/sub/tool": b"z"})
+        self.scripts(0, "windows", a)
+        result = self.scripts(1, "posix", a, b)
+        self.assertEqual(result["script_conflicts"][0]["destination"], "sub/tool")
+
+    def test_bad_script_inputs(self):
+        a = self.wheel("a", {"a-1.data/scripts/../bad": b""})
+        self.scripts(2, "windows", a)
+        self.scripts(2, "posix")
+        self.cli(2, "--script-target", "windows", "--wheel", a)
+
     def test_pair(self):
         a = self.wheel("a", {"a-1.data/purelib/pkg/mod.py": b"a", "data": b"x"})
         b = self.wheel("b", {"b-1.data/platlib/pkg/mod.py": b"b", "data": b"x",
