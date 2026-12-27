@@ -47,6 +47,54 @@ class RecordTests(unittest.TestCase):
                 z.writestr(key, value)
         return str(path)
 
+    def test_upgrade_transfer(self):
+        self.record("Split.Demo-0", ["common/model.py", "", ""], ["same.py", "", ""])
+        new = self.wheel("split_demo", {"same.py": b"x"})
+        base = self.wheel("base", {"common/model.py": b"y"})
+        args = ["--wheel", new, "--wheel", base]
+        original = json.loads(self.cli(1, "--json", *args))
+        self.assertEqual(len(original["overlaps"]), 2)
+        self.assertNotIn("replaced", original)
+        report = json.loads(self.cli(1, "--upgrade", "--json", *args))
+        self.assertEqual(report["replaced"], ["Split.Demo-0.dist-info"])
+        row, = report["overlaps"]
+        self.assertEqual(row["path"], "common/model.py")
+        self.assertEqual(row["transferred_from"], report["replaced"])
+        self.assertIn(b"Ownership transfer", self.cli(1, "--upgrade", *args))
+
+    def test_upgrade_keeps_other_claims(self):
+        self.record("old-0", ["keep", "", ""], ["drop", "", ""])
+        self.record("peer-1", ["keep", "", ""], ["drop", "", ""])
+        new = self.wheel("old", {"keep": b"x"})
+        result = ro.preflight(self.root, [new], upgrade=True)
+        self.assertEqual(result["dropped_shared"], [dict(path="drop",
+            removed=["old-0.dist-info"], remaining=["peer-1.dist-info"])])
+        self.assertEqual(result["overlaps"][0]["transferred_from"], [])
+        self.assertEqual(result["overlaps"][0]["path"], "keep")
+
+    def test_upgrade_dropped_only(self):
+        for name in ("a-0", "b-0"):
+            self.record(name, ["shared", "", ""])
+        a, b = self.wheel("a", {}), self.wheel("b", {})
+        self.assertIn(b"Dropped shared path", self.cli(1, "--upgrade", "--wheel", a))
+        self.cli(0, "--upgrade", "--wheel", a, "--wheel", b)
+
+    def test_upgrade_command(self):
+        self.record("a-0", ["a.py", "", ""])
+        text = "[console_scripts]\ntool = a:main\n"
+        (self.root / "a-0.dist-info/entry_points.txt").write_text(text, encoding="utf8")
+        wheel = self.wheel("a", {"a.py": b"", "a-1.dist-info/entry_points.txt": text})
+        self.cli(0, "--upgrade", "--commands", "--wheel", wheel)
+
+    def test_upgrade_requires_unique_projects(self):
+        self.record("a-0", ["a.py", "", ""])
+        a = self.wheel("a", {})
+        self.cli(2, "--upgrade")
+        self.cli(2, "--upgrade", "--wheel", self.wheel("b.c", {}),
+                 "--wheel", self.wheel("b_c", {}))
+        self.record("a-2", ["b.py", "", ""])
+        self.cli(2, "--upgrade", "--wheel", a)
+
     def test_pair(self):
         a = self.wheel("a", {"a-1.data/purelib/pkg/mod.py": b"a", "data": b"x"})
         b = self.wheel("b", {"b-1.data/platlib/pkg/mod.py": b"b", "data": b"x",

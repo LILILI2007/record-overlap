@@ -73,6 +73,41 @@ scheme files in `excluded_members`. It does not model generated files
 such as launchers and bytecode, installer rewrites, dependency resolution
 or removal of old versions. It does not validate the entire archive.
 
+## Preview a package split or upgrade
+
+An upgrade can remove a file that a new dependency just installed.
+See [pip issue 8509](https://github.com/pypa/pip/issues/8509). Pass the
+existing site directory and all the wheels in the planned change,
+including new dependencies. For example, if split_demo 1.0 is installed
+and version 2.0 moves a module to split_base, run
+
+```sh
+python -I -S record_overlap.py .venv/Lib/site-packages --upgrade --wheel split_demo-2.0-py3-none-any.whl --wheel split_base-1.0-py3-none-any.whl --json
+```
+
+The preview assumes each incoming project replaces any installed version
+with the same normalized name from its versioned `.dist-info` directory.
+Case and runs of dots, hyphens or underscores are normalized. Supply at
+most one version per project on each side. The tool does not resolve
+dependencies, compare version numbers or change the installation.
+
+- `replaced` lists installed metadata directories selected for replacement.
+  A single incoming owner replacing only itself is omitted from overlaps.
+  With `--commands`, outgoing declarations are excluded.
+- `transferred_from` on each overlap lists outgoing owners that stop
+  shipping that path while a different wheel supplies it. If the new
+  owner installs first, uninstalling the old one may delete its file.
+- `dropped_shared` lists paths omitted by all incoming wheels where an
+  outgoing and a remaining distribution share a claim. These also cause
+  exit 1. A claim does not imply the file still exists.
+
+These are risks, not predictions of installer order. Generated launchers
+and external paths are outside the transfer check. Compare against a clean
+install and run `--missing` after upgrading a disposable environment.
+In a local two-wheel split experiment on Windows, all four pip versions
+listed below reported no broken requirements with `pip check` even though
+the transferred module was missing.
+
 ## Check command names
 
 Two packages with separate modules can still generate the same launcher.

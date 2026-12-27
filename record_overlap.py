@@ -64,7 +64,14 @@ def command_conflicts(commands, preview):
             if len(items) > 1 and (not preview or any(i["incoming"] for i in items))]
 
 
-def read_claims(root, commands=None, scripts=None, script_claims=None):
+def project(folder):
+    name, _, version = folder.removesuffix(".dist-info").rpartition("-")
+    if not name or not version:
+        raise ValueError(f"Expected a versioned metadata directory: {folder}")
+    return re.sub(r"[-_.]+", "-", name.lower())
+
+
+def read_claims(root, commands=None, scripts=None, script_claims=None, projects=None):
     claims = {}
     skipped = count = 0
     for folder in sorted(root.iterdir()):
@@ -74,6 +81,11 @@ def read_claims(root, commands=None, scripts=None, script_claims=None):
         if not stat.S_ISDIR(kind(folder)) or not stat.S_ISREG(kind(record)):
             raise ValueError(f"Expected a RECORD file in {folder.name}")
         count += 1
+        if projects is not None:
+            key = project(folder.name)
+            if key in projects.values():
+                raise ValueError(f"Multiple installed versions of {key}")
+            projects[folder.name] = key
         if commands is not None:
             points = folder / "entry_points.txt"
             try:
@@ -136,11 +148,16 @@ def fingerprint(root, path, *, hash_file=True):
         return None
 
 
-def destinations(archive, commands=None, label=None):
+def destinations(archive, commands=None, label=None, projects=None):
     metadata = [name.split("/")[0] for name in archive.namelist()
                 if name.count("/") == 1 and name.endswith(".dist-info/WHEEL")]
     if len(metadata) != 1:
         raise ValueError("Expected one wheel metadata directory")
+    if projects is not None:
+        key = project(metadata[0])
+        if key in projects.values():
+            raise ValueError(f"Multiple incoming wheels for {key}")
+        projects[label] = key
     data = metadata[0][:-len(".dist-info")] + ".data"
     for entry in archive.infolist():
         name = entry.orig_filename
@@ -167,12 +184,17 @@ def destinations(archive, commands=None, label=None):
         yield Path(*parts), entry
 
 
-def preflight(directory, wheels, commands=None):
+def preflight(directory, wheels, commands=None, upgrade=False):
     root = Path(directory).resolve(strict=True) if directory else None
-    claims, count, skipped = read_claims(root, commands) if root else ({}, 0, 0)
+    if upgrade and (not root or not wheels):
+        raise ValueError("--upgrade needs an installation and incoming wheels")
+    installed = {} if upgrade else None
+    incoming = {} if upgrade else None
+    claims, count, skipped = read_claims(root, commands, projects=installed) if root else ({}, 0, 0)
     pending = {}
     excluded = 0
     rows = []
+    dropped = []
     with ExitStack() as stack:
         names = set()
         for wheel in wheels:
@@ -181,7 +203,7 @@ def preflight(directory, wheels, commands=None):
                 raise ValueError("Use distinct wheel filenames")
             names.add(label)
             archive = stack.enter_context(zipfile.ZipFile(wheel))
-            for path, entry in destinations(archive, commands, label):
+            for path, entry in destinations(archive, commands, label, incoming):
                 if path is None:
                     excluded += 1
                     continue
@@ -192,10 +214,28 @@ def preflight(directory, wheels, commands=None):
                     raise ValueError(f"Duplicate wheel destination: {path}")
                 group[label] = (archive, entry)
 
+        if upgrade:
+            replacing = set(incoming.values())
+            removed = {owner for owner, key in installed.items() if key in replacing}
+            if commands is not None:
+                for key, entries in commands.items():
+                    commands[key] = [e for e in entries if e["incoming"] or e["source"] not in removed]
+            for path, owners in sorted(claims.items()):
+                if path in pending or len(owners) < 2:
+                    continue
+                old = removed.intersection(owners)
+                if old and len(old) < len(owners):
+                    dropped.append(dict(path=path.as_posix(), removed=sorted(old),
+                                        remaining=sorted(set(owners) - old)))
+
         for path, group in sorted(pending.items()):
             if any(parent in pending for parent in path.parents):
                 raise ValueError(f"File blocks wheel directory: {path}")
             owners = sorted(claims.get(path, {}))
+            if upgrade:
+                new_projects = {incoming[label] for label in group}
+                if len(owners) == len(group) == 1 and installed[owners[0]] in new_projects:
+                    continue
             actual = fingerprint(root, path) if root else None
             if not owners and actual is None and len(group) == 1:
                 continue
@@ -210,7 +250,13 @@ def preflight(directory, wheels, commands=None):
                 state = "missing"
             rows.append(dict(path=path.as_posix(), installed=owners, incoming=sorted(group),
                              present=actual is not None if root else None, content=state))
-    return dict(records=count, external_rows=skipped, excluded_members=excluded, overlaps=rows)
+            if upgrade:
+                rows[-1]["transferred_from"] = [owner for owner in owners
+                    if owner in removed and installed[owner] not in new_projects]
+    report = dict(records=count, external_rows=skipped, excluded_members=excluded, overlaps=rows)
+    if upgrade:
+        report.update(replaced=sorted(removed), dropped_shared=dropped)
+    return report
 
 
 def compare_claims(root, claims):
@@ -263,6 +309,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", nargs="?", help="one trusted site-packages directory")
     parser.add_argument("--wheel", action="append", help="preview incoming wheel files, repeatable")
+    parser.add_argument("--upgrade", action="store_true",
+                        help="preview replacement of installed projects by same-name wheels")
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--commands", action="store_true",
                         help="also compare console and GUI script declarations")
@@ -270,6 +318,8 @@ def main():
     parser.add_argument("--missing", action="store_true",
                         help="check missing single-owner site files except .pyc and .pyo")
     args = parser.parse_args()
+    if args.upgrade and not (args.directory and args.wheel):
+        parser.error("--upgrade requires a site directory and --wheel")
     if (args.scripts_dir is not None or args.missing) and args.wheel:
         parser.error("--scripts-dir and --missing require an installed scan without wheels")
     if not args.directory and len(args.wheel or []) < 2:
@@ -277,7 +327,7 @@ def main():
     try:
         commands = {} if args.commands else None
         if args.wheel:
-            report = preflight(args.directory, args.wheel, commands)
+            report = preflight(args.directory, args.wheel, commands, args.upgrade)
         else:
             report = scan(args.directory, commands, args.scripts_dir, args.missing)
         if args.commands:
@@ -289,6 +339,11 @@ def main():
     if args.json:
         print(json.dumps(report, indent=2))
     else:
+        if args.upgrade:
+            print("Replacing:", ascii(report["replaced"]))
+            for item in report["dropped_shared"]:
+                print("Dropped shared path:", ascii(item["path"]), "removed:", ascii(item["removed"]),
+                      "remaining:", ascii(item["remaining"]))
         for item in report.get("missing_files", []):
             print("Missing file:", ascii(item["path"]), ascii(item["owner"]))
         for item in report.get("missing_scripts", []):
@@ -307,6 +362,8 @@ def main():
         for item in report["overlaps"]:
             print(ascii(item["path"]))
             if args.wheel:
+                if item.get("transferred_from"):
+                    print("  Ownership transfer from:", ascii(item["transferred_from"]))
                 print(" ", item["content"], "installed:", ascii(item["installed"]),
                       "incoming:", ascii(item["incoming"]), "present:", item["present"])
                 continue
@@ -318,7 +375,8 @@ def main():
             print("Command conflicts:", len(report["command_conflicts"]))
         print("Records:", report["records"], "External rows:", report["external_rows"],
               "Overlaps:", len(report["overlaps"]))
-    findings = ("overlaps", "command_conflicts", "script_overlaps", "missing_scripts", "missing_files")
+    findings = ("overlaps", "command_conflicts", "script_overlaps", "missing_scripts",
+                "missing_files", "dropped_shared")
     return int(any(report.get(key) for key in findings))
 
 
