@@ -73,6 +73,28 @@ scheme files in `excluded_members`. It does not model generated files
 such as launchers and bytecode, installer rewrites, dependency resolution
 or removal of old versions. It does not validate the entire archive.
 
+## Check command names
+
+Two packages with separate modules can still generate the same launcher.
+Add `--commands` to either mode to compare
+[console_scripts and gui_scripts](https://packaging.python.org/en/latest/specifications/entry-points/)
+in UTF-8 `entry_points.txt` files, without importing the targets.
+
+```sh
+python -I -S record_overlap.py --wheel a.whl --wheel b.whl --commands
+python -I -S record_overlap.py .venv/Lib/site-packages --commands --json
+```
+
+Exit 1 also covers duplicate command declarations, even if their targets
+match. JSON adds `command_conflicts` with a normalized `command` and
+`declarations` showing original name, group, source, target and whether
+each is incoming. Windows groups names case-insensitively. With wheels,
+only conflicts involving an incoming declaration are shown.
+
+This compares declared names only. It cannot tell which executable is
+active, account for installer-specific aliases or detect unrelated
+programs on PATH. Consider separate environments for competing commands.
+
 ## Installed scan results and general limits
 
 * Exit 0 means no overlapping in-scope claims. Exit 1 means overlap,

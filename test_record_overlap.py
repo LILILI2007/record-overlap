@@ -74,6 +74,54 @@ class RecordTests(unittest.TestCase):
         self.assertEqual((self.root / "owned").read_bytes(), b"old")
         self.assertFalse((self.root / "lost").exists())
 
+    def points(self, name, text):
+        self.record(name)
+        (self.root / (name + ".dist-info") / "entry_points.txt").write_text(
+            text, encoding="utf-8")
+
+    def test_commands(self):
+        self.points("a", "[console_scripts]\nrun = a:main\n")
+        self.points("b", "[gui_scripts]\nrun=b:start\n")
+        self.cli(0)
+        report = json.loads(self.cli(1, "--commands", "--json"))
+        self.assertEqual(report["overlaps"], [])
+        conflict, = report["command_conflicts"]
+        self.assertEqual(conflict["command"], "run")
+        self.assertEqual([d["target"] for d in conflict["declarations"]], ["a:main", "b:start"])
+        self.assertIn(b"gui_scripts", self.cli(1, "--commands"))
+
+    def test_commands_case(self):
+        self.points("a", "[console_scripts]\nRUN = a:main\nrun = a:other\n")
+        self.cli(1 if os.name == "nt" else 0, "--commands")
+
+    def test_plugin_group(self):
+        self.points("a", "[plugin]\nrun = a:main\n")
+        self.points("b", "[console_scripts]\nrun = b:start\n")
+        self.cli(0, "--commands")
+
+    def test_command_preview(self):
+        self.points("a", "[console_scripts]\nold = a:old\nrun = a:main\n")
+        self.points("b", "[console_scripts]\nold = b:old\n")
+        wheel = self.wheel("c", {"c-1.dist-info/entry_points.txt": b"[console_scripts]\nrun=c:go"})
+        report = json.loads(self.cli(1, "--commands", "--wheel", wheel, "--json"))
+        row, = report["command_conflicts"]
+        self.assertEqual(row["command"], "run")
+        self.assertEqual([d["incoming"] for d in row["declarations"]], [False, True])
+
+    def test_commands_between_wheels(self):
+        self.record("installed")
+        args = []
+        for label in "ab":
+            args.extend(["--wheel", self.wheel(label, {
+                label + "-1.dist-info/entry_points.txt": b"[console_scripts]\nx=m:main"})])
+        self.cli(0, *args)
+        self.cli(1, "--commands", *args)
+
+    def test_invalid_command_metadata(self):
+        self.points("a", "broken")
+        self.cli(0)
+        self.cli(2, "--commands")
+
     def test_installed_file_blocks_directory(self):
         self.record("a", ["pkg", "", ""])
         (self.root / "pkg").write_bytes(b"x")

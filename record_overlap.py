@@ -1,6 +1,7 @@
 """Find competing RECORD claims under one Python site-packages directory."""
 import argparse
 import base64
+import configparser
 import csv
 from contextlib import ExitStack
 import hashlib
@@ -41,7 +42,29 @@ def relative(root, name):
         return None
 
 
-def read_claims(root):
+def add_commands(commands, data, source, incoming):
+    parser = configparser.ConfigParser(delimiters=("=",), interpolation=None)
+    parser.optionxform = str
+    parser.read_string(data.decode("utf-8"), source=source)
+    if parser.defaults():
+        raise ValueError("Unexpected entry point defaults")
+    for section in ("console_scripts", "gui_scripts"):
+        if parser.has_section(section):
+            for name, target in parser.items(section):
+                if not target or any(c in name for c in "/\\\0"):
+                    raise ValueError(f"Invalid command declaration in {source}")
+                key = os.path.normcase(name)
+                commands.setdefault(key, []).append(dict(
+                    name=name, source=source, incoming=incoming, group=section, target=target))
+
+
+def command_conflicts(commands, preview):
+    return [dict(command=name, declarations=items)
+            for name, items in sorted(commands.items())
+            if len(items) > 1 and (not preview or any(i["incoming"] for i in items))]
+
+
+def read_claims(root, commands=None):
     claims = {}
     skipped = count = 0
     for folder in sorted(root.iterdir()):
@@ -51,6 +74,16 @@ def read_claims(root):
         if not stat.S_ISDIR(kind(folder)) or not stat.S_ISREG(kind(record)):
             raise ValueError(f"Expected a RECORD file in {folder.name}")
         count += 1
+        if commands is not None:
+            points = folder / "entry_points.txt"
+            try:
+                mode = kind(points)
+            except FileNotFoundError:
+                pass
+            else:
+                if not stat.S_ISREG(mode):
+                    raise ValueError(f"Invalid entry points file in {folder.name}")
+                add_commands(commands, points.read_bytes(), folder.name, False)
         with record.open(encoding="utf-8", newline="") as stream:
             for row in csv.reader(stream, strict=True):
                 if len(row) != 3:
@@ -94,7 +127,7 @@ def fingerprint(root, path):
         return None
 
 
-def destinations(archive):
+def destinations(archive, commands=None, label=None):
     metadata = [name.split("/")[0] for name in archive.namelist()
                 if name.count("/") == 1 and name.endswith(".dist-info/WHEEL")]
     if len(metadata) != 1:
@@ -120,12 +153,14 @@ def destinations(archive):
             parts = parts[2:]
         if stat.S_IFMT(entry.external_attr >> 16) not in (0, stat.S_IFREG):
             raise ValueError("Expected regular wheel members")
+        if commands is not None and name == metadata[0] + "/entry_points.txt":
+            add_commands(commands, archive.read(entry), label, True)
         yield Path(*parts), entry
 
 
-def preflight(directory, wheels):
+def preflight(directory, wheels, commands=None):
     root = Path(directory).resolve(strict=True) if directory else None
-    claims, count, skipped = read_claims(root) if root else ({}, 0, 0)
+    claims, count, skipped = read_claims(root, commands) if root else ({}, 0, 0)
     pending = {}
     excluded = 0
     rows = []
@@ -137,7 +172,7 @@ def preflight(directory, wheels):
                 raise ValueError("Use distinct wheel filenames")
             names.add(label)
             archive = stack.enter_context(zipfile.ZipFile(wheel))
-            for path, entry in destinations(archive):
+            for path, entry in destinations(archive, commands, label):
                 if path is None:
                     excluded += 1
                     continue
@@ -169,9 +204,9 @@ def preflight(directory, wheels):
     return dict(records=count, external_rows=skipped, excluded_members=excluded, overlaps=rows)
 
 
-def scan(directory):
+def scan(directory, commands=None):
     root = Path(directory).resolve(strict=True)
-    claims, count, skipped = read_claims(root)
+    claims, count, skipped = read_claims(root, commands)
     overlaps = []
     for path, owners in sorted(claims.items()):
         if len(owners) < 2:
@@ -195,17 +230,31 @@ def main():
     parser.add_argument("directory", nargs="?", help="one trusted site-packages directory")
     parser.add_argument("--wheel", action="append", help="preview incoming wheel files, repeatable")
     parser.add_argument("--json", action="store_true")
+    parser.add_argument("--commands", action="store_true",
+                        help="also compare console and GUI script declarations")
     args = parser.parse_args()
     if not args.directory and len(args.wheel or []) < 2:
         parser.error("Supply a site directory or at least two wheels")
     try:
-        report = preflight(args.directory, args.wheel) if args.wheel else scan(args.directory)
-    except (OSError, ValueError, RuntimeError, csv.Error, zipfile.BadZipFile, zlib.error, EOFError) as exc:
+        commands = {} if args.commands else None
+        if args.wheel:
+            report = preflight(args.directory, args.wheel, commands)
+        else:
+            report = scan(args.directory, commands)
+        if args.commands:
+            report["command_conflicts"] = command_conflicts(commands, args.wheel)
+    except (OSError, ValueError, RuntimeError, csv.Error, zipfile.BadZipFile,
+            configparser.Error, zlib.error, EOFError) as exc:
         print(ascii(str(exc)), file=sys.stderr)
         return 2
     if args.json:
         print(json.dumps(report, indent=2))
     else:
+        for conflict in report.get("command_conflicts", []):
+            print("Command:", ascii(conflict["command"]))
+            for item in conflict["declarations"]:
+                print(" ", ascii(item["source"]), item["group"], ascii(item["name"]),
+                      "->", ascii(item["target"]))
         for item in report["overlaps"]:
             print(ascii(item["path"]))
             if args.wheel:
@@ -216,9 +265,11 @@ def main():
                 print(" ", status, ascii(owner))
         if args.wheel:
             print("Excluded wheel members:", report["excluded_members"])
+        if args.commands:
+            print("Command conflicts:", len(report["command_conflicts"]))
         print("Records:", report["records"], "External rows:", report["external_rows"],
               "Overlaps:", len(report["overlaps"]))
-    return int(bool(report["overlaps"]))
+    return int(bool(report["overlaps"] or report.get("command_conflicts")))
 
 
 if __name__ == "__main__":
