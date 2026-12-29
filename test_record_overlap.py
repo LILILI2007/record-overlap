@@ -47,6 +47,39 @@ class RecordTests(unittest.TestCase):
                 z.writestr(key, value)
         return str(path)
 
+    def test_namespace_nested(self):
+        self.record("a-1", ["org/__init__.py", "", ""], ["org/plugins.py", "", ""])
+        self.cli(0)
+        args = ["--expect-namespace", "org.plugins"] * 2
+        rows = json.loads(self.cli(1, *args, "--json"))["namespace_blockers"]
+        self.assertEqual(rows, [dict(namespace="org.plugins", path=path, owners=["a-1.dist-info"])
+                                for path in ("org/__init__.py", "org/plugins.py")])
+        self.assertIn(b"org/plugins.py", self.cli(1, *args))
+
+    def test_namespace_portions(self):
+        self.record("a-1", ["org/plugin/__init__.py", "", ""], ["tests/__init__.pyi", "", ""])
+        self.record("b-1", ["org/module.py", "", ""])
+        self.cli(0, "--expect-namespace", "org", "--expect-namespace", "tests")
+
+    def test_namespace_arguments(self):
+        for name in ("", ".bad", "foo..bar", "path/to", "a-b"):
+            self.cli(2, "--expect-namespace", name)
+
+    def test_namespace_upgrade(self):
+        self.record("a-1", ["tests.py", "", ""])
+        wheel = self.wheel("a", {"lib.py": b""})
+        args = ["--expect-namespace", "tests", "--wheel", wheel]
+        self.cli(1, *args)
+        self.cli(0, *args, "--upgrade")
+
+    def test_namespace_single_wheel(self):
+        wheel = self.wheel("a", {"a-1.data/platlib/tests/__init__.py": b""})
+        args = [sys.executable, "-I", "-S", ro.__file__, "--expect-namespace", "tests"]
+        for extra, rc in (([], 2), (["--wheel", wheel], 1),
+                          (["--wheel", wheel, "--script-target", "windows"], 2)):
+            result = subprocess.run(args + extra, capture_output=True)
+            self.assertEqual(result.returncode, rc, result.stderr)
+
     def test_import_shadows(self):
         self.record("a-1", ["tests.py", "", ""])
         self.record("b-1", ["tests/__init__.py", "", ""])

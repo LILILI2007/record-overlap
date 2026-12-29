@@ -245,7 +245,7 @@ def script_preview(wheels, target):
                 script_files=sum(map(len, groups.values())), script_conflicts=conflicts)
 
 
-def import_shadows(claims, pending=None, removed=()):
+def source_claims(claims, pending=None, removed=()):
     """Compare source module and package claims under one import root."""
     modules, packages = {}, {}
     for group, skip in ((claims, set(removed)), (pending or {}, set())):
@@ -260,6 +260,32 @@ def import_shadows(claims, pending=None, removed=()):
             if owners:
                 bucket = packages if package else modules
                 bucket.setdefault(".".join(parts), set()).update(owners)
+    return modules, packages
+
+
+def check_imports(report, shadows, namespaces, claims, pending=None, removed=()):
+    if not (shadows or namespaces):
+        return
+    modules, packages = source_claims(claims, pending, removed)
+    if shadows:
+        report["import_shadows"] = _compare_sources(modules, packages)
+    if namespaces:
+        rows = report["namespace_blockers"] = []
+        for name in sorted(set(namespaces)):
+            parts = name.split(".")
+            for depth in range(1, len(parts) + 1):
+                prefix = ".".join(parts[:depth])
+                for sources, suffix in ((packages, "/__init__.py"), (modules, ".py")):
+                    if prefix in sources:
+                        rows.append(dict(namespace=name, path=prefix.replace(".", "/") + suffix,
+                                         owners=sorted(sources[prefix])))
+
+
+def import_shadows(claims, pending=None, removed=()):
+    return _compare_sources(*source_claims(claims, pending, removed))
+
+
+def _compare_sources(modules, packages):
     rows = []
     for name in sorted(modules.keys() & packages.keys()):
         if len(modules[name] | packages[name]) < 2:
@@ -270,7 +296,7 @@ def import_shadows(claims, pending=None, removed=()):
     return rows
 
 
-def preflight(directory, wheels, commands=None, upgrade=False, shadows=False):
+def preflight(directory, wheels, commands=None, upgrade=False, shadows=False, namespaces=()):
     root = Path(directory).resolve(strict=True) if directory else None
     if upgrade and (not root or not wheels):
         raise ValueError("--upgrade needs an installation and incoming wheels")
@@ -339,8 +365,7 @@ def preflight(directory, wheels, commands=None, upgrade=False, shadows=False):
                 rows[-1]["transferred_from"] = [owner for owner in owners
                     if owner in removed and installed[owner] not in new_projects]
     report = dict(records=count, external_rows=skipped, excluded_members=excluded, overlaps=rows)
-    if shadows:
-        report["import_shadows"] = import_shadows(claims, pending, removed if upgrade else ())
+    check_imports(report, shadows, namespaces, claims, pending, removed if upgrade else ())
     if upgrade:
         report.update(replaced=sorted(removed), dropped_shared=dropped)
         if commands is not None:
@@ -377,7 +402,7 @@ def missing_singles(root, claims, skip_cache=False):
     return missing
 
 
-def scan(directory, commands=None, scripts_dir=None, missing=False, shadows=False):
+def scan(directory, commands=None, scripts_dir=None, missing=False, shadows=False, namespaces=()):
     root = Path(directory).resolve(strict=True)
     scripts = Path(scripts_dir).resolve(strict=True) if scripts_dir is not None else None
     if scripts is not None:
@@ -386,8 +411,7 @@ def scan(directory, commands=None, scripts_dir=None, missing=False, shadows=Fals
     script_claims = {}
     claims, count, skipped = read_claims(root, commands, scripts, script_claims)
     report = dict(records=count, external_rows=skipped, overlaps=compare_claims(root, claims))
-    if shadows:
-        report["import_shadows"] = import_shadows(claims)
+    check_imports(report, shadows, namespaces, claims)
     if scripts is not None:
         report["script_overlaps"] = compare_claims(scripts, script_claims)
         report["missing_scripts"] = missing_singles(scripts, script_claims)
@@ -405,6 +429,8 @@ def main():
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--import-shadows", action="store_true",
                         help="find Python packages shadowing same-name source modules")
+    parser.add_argument("--expect-namespace", action="append", metavar="NAME",
+                        help="flag source files preventing an implicit namespace, repeatable")
     parser.add_argument("--commands", action="store_true",
                         help="also compare console and GUI script declarations")
     parser.add_argument("--script-target", choices=("posix", "posix-insensitive", "windows"),
@@ -417,18 +443,22 @@ def main():
         parser.error("--upgrade requires a site directory and --wheel")
     if (args.scripts_dir is not None or args.missing) and args.wheel:
         parser.error("--scripts-dir and --missing require an installed scan without wheels")
-    if args.script_target and (not args.wheel or args.directory or args.commands or args.import_shadows):
-        parser.error("--script-target requires only wheels, without --commands, --import-shadows or a site directory")
-    if not args.script_target and not args.directory and len(args.wheel or []) < 2:
-        parser.error("Supply a site directory or at least two wheels")
+    namespaces = args.expect_namespace or []
+    if any(not part.isidentifier() for name in namespaces for part in name.split(".")):
+        parser.error("--expect-namespace needs a dotted Python name")
+    if args.script_target and (not args.wheel or args.directory or args.commands
+                               or args.import_shadows or namespaces):
+        parser.error("--script-target requires only wheels without command or import checks")
+    if not args.script_target and not args.directory and len(args.wheel or []) < (1 if namespaces else 2):
+        parser.error("Supply a site directory or at least two wheels (one with --expect-namespace)")
     try:
         commands = {} if args.commands else None
         if args.script_target:
             report = script_preview(args.wheel, args.script_target)
         elif args.wheel:
-            report = preflight(args.directory, args.wheel, commands, args.upgrade, args.import_shadows)
+            report = preflight(args.directory, args.wheel, commands, args.upgrade, args.import_shadows, namespaces)
         else:
-            report = scan(args.directory, commands, args.scripts_dir, args.missing, args.import_shadows)
+            report = scan(args.directory, commands, args.scripts_dir, args.missing, args.import_shadows, namespaces)
         if args.commands:
             report["command_conflicts"] = command_conflicts(commands, args.wheel)
     except (OSError, ValueError, RuntimeError, csv.Error, zipfile.BadZipFile,
@@ -470,6 +500,9 @@ def main():
             for item in conflict["declarations"]:
                 print(" ", ascii(item["source"]), item["group"], ascii(item["name"]),
                       "->", ascii(item["target"]))
+        for item in report.get("namespace_blockers", []):
+            print("Namespace:", ascii(item["namespace"]), "blocked by", ascii(item["path"]),
+                  ascii(item["owners"]))
         for item in report.get("import_shadows", []):
             print("Import:", ascii(item["name"]))
             print("  package", ascii(item["package"]), ascii(item["package_owners"]))
@@ -490,7 +523,8 @@ def main():
             print("Command conflicts:", len(report["command_conflicts"]))
         print("Records:", report["records"], "External rows:", report["external_rows"],
               "Overlaps:", len(report["overlaps"]))
-    findings = ("import_shadows", "overlaps", "command_conflicts", "script_overlaps", "missing_scripts",
+    findings = ("namespace_blockers", "import_shadows", "overlaps", "command_conflicts",
+                "script_overlaps", "missing_scripts",
                 "missing_files", "dropped_shared", "command_removal_risks", "script_conflicts")
     return int(any(report.get(key) for key in findings))
 

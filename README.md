@@ -133,6 +133,30 @@ including nested identifier components. This check covers source files
 and regular packages only. Namespace portions, native modules, stubs,
 other import roots and custom loaders can change runtime behavior.
 
+## Protect an implicit namespace
+
+If your project imports `tests.local_case` from a local `tests/`
+directory without an initializer, a dependency shipping `tests.py` or
+`tests/__init__.py` can hide that directory even when the project
+comes first on the search path. See [PEP 420](https://peps.python.org/pep-0420/).
+
+```sh
+python -I -S record_overlap.py --expect-namespace tests --wheel textfsm-2.1.1-py2.py3-none-any.whl
+python -I -S record_overlap.py path/to/site-packages --expect-namespace tests --expect-namespace acme.plugins --json
+```
+
+The first command exits 1 and reports `tests/__init__.py`. The same
+check on the 2.1.0 wheel exits 0. A single wheel suffices for this
+check. You can also combine it with an upgrade preview.
+
+Use a dotted name only when **every component** should remain an
+implicit namespace. For `acme.plugins`, both `acme` and `acme.plugins`
+are checked. JSON lists `namespace_blockers` with the requested
+`namespace`, conflicting `path` and `owners`. Any blocker causes exit 1.
+The same source claim limits apply as above. This does not require a
+namespace directory to exist or inspect initializer code. Packages
+that explicitly extend their search path are still reported.
+
 ## Check command names
 
 Two packages with separate modules can still generate the same launcher.
