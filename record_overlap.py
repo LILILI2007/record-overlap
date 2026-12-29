@@ -87,6 +87,51 @@ def upgrade_commands(commands, installed, incoming, removed):
     return risks
 
 
+def record_status(root, folder):
+    record = folder / "RECORD"
+    try:
+        if not stat.S_ISDIR(kind(folder)) or not stat.S_ISREG(kind(record)):
+            return "wrong-type"
+    except FileNotFoundError:
+        return "missing"
+    except ValueError:
+        return "linked"
+    except OSError:
+        return "unreadable"
+    count = 0
+    listed = False
+    try:
+        with record.open(encoding="utf-8", newline="") as stream:
+            for row in csv.reader(stream, strict=True):
+                if len(row) != 3 or not row[0] or "\0" in row[0]:
+                    return "invalid-row"
+                count += 1
+                if relative(root, row[0]) == Path(folder.name, "RECORD"):
+                    listed = True
+    except (UnicodeError, csv.Error):
+        return "invalid-format"
+    except ValueError:
+        return "unsupported-path"
+    except OSError:
+        return "unreadable"
+    if not count:
+        return "empty"
+    return None if listed else "self-unlisted"
+
+
+def record_gaps(directory):
+    root = Path(directory).resolve(strict=True)
+    folders = sorted(p for p in root.iterdir() if p.name.endswith(".dist-info"))
+    if not folders:
+        raise ValueError("No .dist-info entries found")
+    gaps = []
+    for folder in folders:
+        status = record_status(root, folder)
+        if status:
+            gaps.append(dict(owner=folder.name, status=status))
+    return dict(distributions=len(folders), record_gaps=gaps)
+
+
 def read_claims(root, commands=None, scripts=None, script_claims=None, projects=None):
     claims = {}
     skipped = count = 0
@@ -438,7 +483,13 @@ def main():
     parser.add_argument("--scripts-dir", help="check installed RECORD overlaps in Scripts or bin")
     parser.add_argument("--missing", action="store_true",
                         help="check missing single-owner site files except .pyc and .pyo")
+    parser.add_argument("--record-gaps", action="store_true",
+                        help="only inventory absent or incomplete installed RECORD files")
     args = parser.parse_args()
+    if args.record_gaps and (not args.directory or args.wheel or args.upgrade or args.commands
+                             or args.scripts_dir is not None or args.missing or args.import_shadows
+                             or args.expect_namespace or args.script_target):
+        parser.error("--record-gaps takes one site directory and optional --json")
     if args.upgrade and not (args.directory and args.wheel):
         parser.error("--upgrade requires a site directory and --wheel")
     if (args.scripts_dir is not None or args.missing) and args.wheel:
@@ -453,7 +504,9 @@ def main():
         parser.error("Supply a site directory or at least two wheels (one with --expect-namespace)")
     try:
         commands = {} if args.commands else None
-        if args.script_target:
+        if args.record_gaps:
+            report = record_gaps(args.directory)
+        elif args.script_target:
             report = script_preview(args.wheel, args.script_target)
         elif args.wheel:
             report = preflight(args.directory, args.wheel, commands, args.upgrade, args.import_shadows, namespaces)
@@ -467,6 +520,10 @@ def main():
         return 2
     if args.json:
         print(json.dumps(report, indent=2))
+    elif args.record_gaps:
+        for gap in report["record_gaps"]:
+            print(gap["status"], ascii(gap["owner"]))
+        print("Distributions:", report["distributions"], "Gaps:", len(report["record_gaps"]))
     elif args.script_target:
         for conflict in report["script_conflicts"]:
             print("Script collision:", ascii(conflict["destination"]))
@@ -523,7 +580,7 @@ def main():
             print("Command conflicts:", len(report["command_conflicts"]))
         print("Records:", report["records"], "External rows:", report["external_rows"],
               "Overlaps:", len(report["overlaps"]))
-    findings = ("namespace_blockers", "import_shadows", "overlaps", "command_conflicts",
+    findings = ("record_gaps", "namespace_blockers", "import_shadows", "overlaps", "command_conflicts",
                 "script_overlaps", "missing_scripts",
                 "missing_files", "dropped_shared", "command_removal_risks", "script_conflicts")
     return int(any(report.get(key) for key in findings))

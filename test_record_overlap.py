@@ -39,6 +39,38 @@ class RecordTests(unittest.TestCase):
             self.assertTrue(p.stderr)
         return p.stdout
 
+    def test_record_gaps(self):
+        self.record("a", ["a.py", "", ""])
+        self.record("b")
+        self.record("c", ["c.dist-info/RECORD", "", ""])
+        (self.root / "d.dist-info").mkdir()
+        report = json.loads(self.cli(1, "--record-gaps", "--json"))
+        self.assertEqual(report["distributions"], 4)
+        self.assertEqual([r["status"] for r in report["record_gaps"]],
+                         ["self-unlisted", "empty", "missing"])
+
+    def test_record_bad_rows(self):
+        self.record("a", ["bad"])
+        self.record("b")
+        (self.root / "b.dist-info/RECORD").write_bytes(bytes([255]))
+        self.record("c", ["", "", ""])
+        data = self.cli(1, "--record-gaps")
+        self.assertIn(b"invalid-format", data)
+        self.assertEqual(data.count(b"invalid-row"), 2)
+
+    def test_record_type(self):
+        (self.root / "a.dist-info/RECORD").mkdir(parents=True)
+        self.assertIn(b"wrong-type", self.cli(1, "--record-gaps"))
+
+    def test_record_absolute(self):
+        self.record("a", [str(self.root / "a.dist-info/RECORD"), "", ""])
+        self.cli(0, "--record-gaps")
+
+    def test_record_usage(self):
+        self.cli(2, "--record-gaps")
+        self.record("a")
+        self.cli(2, "--record-gaps", "--missing")
+
     def wheel(self, name, files):
         path = self.root.parent / (name + ".whl")
         with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as z:

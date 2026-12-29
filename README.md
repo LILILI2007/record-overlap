@@ -272,6 +272,32 @@ each path is checked. Single-owner `.pyc` and `.pyo` files are skipped
 even for bytecode-only packages. A missing file alone cannot identify the
 cause. Files absent from all remaining records cannot be detected.
 
+## Inventory gaps before comparing owners
+
+```sh
+python -I -S record_overlap.py .venv/Lib/site-packages --record-gaps --json
+```
+
+Use this standalone mode when an installed scan stops at the first missing
+RECORD. It checks every immediate .dist-info entry and lists one status per
+flagged owner. An ordinary dependency check can pass even when ownership
+records are missing. See [uv issue 16468](https://github.com/astral-sh/uv/issues/16468)
+and [pip issue 12645](https://github.com/pypa/pip/issues/12645).
+
+* missing, wrong-type, linked or unreadable describe the metadata path.
+* empty or self-unlisted means no rows or no row naming RECORD itself.
+* invalid-row, invalid-format or unsupported-path means a three-column CSV
+  row, UTF-8 decoding, CSV parsing or local path interpretation failed.
+
+Only --json can be combined with this option. Exit 0 means no gaps detected,
+1 means review record_gaps, and 2 covers input errors including no .dist-info.
+This checks basic structure and self-listing. It does not establish completeness,
+read recorded payload files, check hashes or prove installation damage.
+A system package manager may intentionally omit RECORD. Identify the original
+installer and follow its guidance before making changes. See the
+[installation recording specification](https://packaging.python.org/en/latest/specifications/recording-installed-packages/).
+
+
 ## Installed scan results and general limits
 
 * Exit 0 means no findings in the selected checks. Exit 1 means a
