@@ -108,6 +108,31 @@ In a local two-wheel split experiment on Windows, all four pip versions
 listed below reported no broken requirements with `pip check` even though
 the transferred module was missing.
 
+## Find modules hidden by packages
+
+Two wheels can install distinct files and still compete for an import.
+For example, [roman 5.3.post0](https://github.com/zopefoundation/roman/issues/39)
+ships `tests.py` and [textfsm 2.1.1](https://github.com/google/textfsm/issues/155)
+ships `tests/__init__.py`. With both present under one directory, the
+standard CPython finder selects the package for `import tests`.
+
+```sh
+python -I -S record_overlap.py --import-shadows --json --wheel roman-5.3.post0-py3-none-any.whl --wheel textfsm-2.1.1-py2.py3-none-any.whl
+python -I -S record_overlap.py --import-shadows path/to/site-packages
+```
+
+Each entry in `import_shadows` gives the dotted `name`, relative
+`module` and `package` paths, and the respective `module_owners` and
+`package_owners`. A finding requires at least two provider labels and
+causes exit 1. Combined previews include existing conflicts, excluding
+claims removed by `--upgrade`.
+
+This compares declarations without importing code. Missing files may
+still have claims. Names must match exactly after host path grouping,
+including nested identifier components. This check covers source files
+and regular packages only. Namespace portions, native modules, stubs,
+other import roots and custom loaders can change runtime behavior.
+
 ## Check command names
 
 Two packages with separate modules can still generate the same launcher.
@@ -225,8 +250,9 @@ cause. Files absent from all remaining records cannot be detected.
 
 ## Installed scan results and general limits
 
-* Exit 0 means no overlapping in-scope claims. Exit 1 means overlap,
-  even if every owner matches. Exit 2 means an inspection or usage
+* Exit 0 means no findings in the selected checks. Exit 1 means a
+  finding, including overlaps where every owner matches.
+  Exit 2 means an inspection or usage
   error. Diagnostics can include local paths.
 * JSON contains `records` (number of RECORD files), `external_rows`
   (rows outside the root) and `overlaps`. Each overlap has a relative

@@ -47,6 +47,42 @@ class RecordTests(unittest.TestCase):
                 z.writestr(key, value)
         return str(path)
 
+    def test_import_shadows(self):
+        self.record("a-1", ["tests.py", "", ""])
+        self.record("b-1", ["tests/__init__.py", "", ""])
+        self.cli(0)
+        row, = json.loads(self.cli(1, "--import-shadows", "--json"))["import_shadows"]
+        self.assertEqual(row, dict(name="tests", module="tests.py", package="tests/__init__.py",
+                                   module_owners=["a-1.dist-info"], package_owners=["b-1.dist-info"]))
+        self.assertIn(b"shadows", self.cli(1, "--import-shadows"))
+
+    def test_import_preview(self):
+        self.record("a-1", ["ns/demo.py", "", ""])
+        wheel = self.wheel("b", {"b-1.data/purelib/ns/demo/__init__.py": b""})
+        row, = json.loads(self.cli(1, "--import-shadows", "--wheel", wheel, "--json"))["import_shadows"]
+        self.assertEqual(row["name"], "ns.demo")
+        self.assertEqual(row["package_owners"], ["b.whl"])
+
+    def test_import_upgrade_replaces(self):
+        self.record("a-1", ["demo.py", "", ""])
+        wheel = self.wheel("a", {"demo/__init__.py": b""})
+        self.cli(1, "--import-shadows", "--wheel", wheel)
+        self.cli(0, "--import-shadows", "--wheel", wheel, "--upgrade")
+
+    def test_import_non_matches(self):
+        self.record("a-1", ["ns/demo.py", "", ""], ["same.py", "", ""],
+                    ["same/__init__.py", "", ""], ["data-dir/x.py", "", ""])
+        self.record("b-1", ["ns/demo/helper.py", "", ""], ["ns/demo/__init__.pyi", "", ""],
+                    ["data-dir/x/__init__.py", "", ""])
+        self.cli(0, "--import-shadows")
+
+    def test_import_multiple_wheels(self):
+        a = self.wheel("a", {"sample.py": b""})
+        b = self.wheel("b", {"sample/__init__.py": b""})
+        report = ro.preflight(None, [a, b], shadows=True)
+        self.assertEqual(report["overlaps"], [])
+        self.assertEqual(report["import_shadows"][0]["name"], "sample")
+
     def test_upgrade_transfer(self):
         self.record("Split.Demo-0", ["common/model.py", "", ""], ["same.py", "", ""])
         new = self.wheel("split_demo", {"same.py": b"x"})
