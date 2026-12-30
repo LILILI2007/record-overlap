@@ -294,6 +294,40 @@ A mismatch can reflect intentional edits. RECORD is local metadata and
 cannot prove authenticity. Compare with a fresh installation in a separate
 directory before deciding how to handle stale files.
 
+## Check for multiple versions in a deployment folder
+
+When reusing a target directory, a package upgrade can leave two
+metadata directories even if the new version has completely different
+files. In our offline tests with pip 24.0 and 26.1.2, installing 1.0
+then 2.0 with pip install --target and --upgrade left both directories.
+The output of pip list --path showed only 1.0. See
+[pip issue 13763](https://github.com/pypa/pip/issues/13763) and
+[issue 12890](https://github.com/pypa/pip/issues/12890).
+
+~~~sh
+python -I -S record_overlap.py build/vendor --duplicate-projects --json
+~~~
+
+Run before packaging. For example, a result with exit 1 might be
+
+~~~json
+{"distributions":2,"duplicate_projects":[
+  {"project":"demo-lib","owners":["demo_lib-1.0.dist-info","demo_lib-2.0.dist-info"]}
+]}
+~~~
+
+Rebuild into a fresh directory and check again. Do not guess which
+metadata folder to remove. Both versions might claim shared files.
+
+This standalone check reads only immediate directory names ending in
+.dist-info. It splits at the last hyphen, lowercases the project and
+collapses runs of dots, underscores and hyphens to a single hyphen.
+It assumes standard versioned names and does not validate versions,
+read RECORD or METADATA, import packages or predict import order.
+Aliases of one version also count. Exit 0 means no duplicates in this
+directory. Exit 2 covers input errors including no matching entries,
+linked metadata directories and missing version separators.
+
 ## Inventory gaps before comparing owners
 
 ```sh

@@ -39,6 +39,35 @@ class RecordTests(unittest.TestCase):
             self.assertTrue(p.stderr)
         return p.stdout
 
+    def test_duplicate_metadata_without_records(self):
+        names = ["demo_lib-2.dist-info", "Demo.Lib-1.dist-info", "other-2.dist-info"]
+        for name in names:
+            (self.root / name).mkdir()
+        data = json.loads(self.cli(1, "--duplicate-projects", "--json"))
+        self.assertEqual(data, dict(distributions=3, duplicate_projects=[
+            dict(project="demo-lib", owners=sorted(names[:2]))]))
+        self.assertIn(b"demo-lib", self.cli(1, "--duplicate-projects"))
+
+    def test_unique_projects(self):
+        self.record("app-1", ["a", "", ""])
+        self.record("app_utils-1", ["a", "", ""])
+        self.assertEqual(json.loads(self.cli(0, "--duplicate-projects", "--json"))[
+            "duplicate_projects"], [])
+
+    def test_duplicates_bad_input(self):
+        self.cli(2, "--duplicate-projects")
+        self.record("invalid")
+        self.cli(2, "--duplicate-projects")
+
+    def test_duplicate_metadata_file(self):
+        (self.root / "foo-1.dist-info").touch()
+        self.cli(2, "--duplicate-projects")
+
+    def test_duplicate_metadata_standalone(self):
+        self.record("foo-1")
+        for option in ["--record-gaps", "--verify-singles", "--commands", "--missing"]:
+            self.cli(2, "--duplicate-projects", option)
+
     def test_changed_single(self):
         self.record("a", ["data", digest(b"old"), "3"], ["ok", digest(b"ok"), ""],
                     ["unhashed", "", ""], ["gone", "", ""], ["cache.pyc", digest(b""), ""])

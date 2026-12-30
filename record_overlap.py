@@ -119,11 +119,31 @@ def record_status(root, folder):
     return None if listed else "self-unlisted"
 
 
-def record_gaps(directory):
+def metadata_folders(directory):
     root = Path(directory).resolve(strict=True)
     folders = sorted(p for p in root.iterdir() if p.name.endswith(".dist-info"))
     if not folders:
         raise ValueError("No .dist-info entries found")
+    return root, folders
+
+
+def duplicate_projects(directory):
+    _, folders = metadata_folders(directory)
+    groups = {}
+    for folder in folders:
+        if not stat.S_ISDIR(kind(folder)):
+            raise ValueError(f"Expected metadata directory: {folder.name}")
+        key = project(folder.name)
+        if not re.fullmatch("[a-z0-9]+(?:-[a-z0-9]+)*", key, re.ASCII):
+            raise ValueError(f"Invalid project name: {folder.name}")
+        groups.setdefault(key, []).append(folder.name)
+    conflicts = [dict(project=key, owners=sorted(names))
+                 for key, names in sorted(groups.items()) if len(names) > 1]
+    return dict(distributions=len(folders), duplicate_projects=conflicts)
+
+
+def record_gaps(directory):
+    root, folders = metadata_folders(directory)
     gaps = []
     for folder in folders:
         status = record_status(root, folder)
@@ -509,15 +529,19 @@ def main():
                         help="include --missing and compare SHA-256 for single-owner site files")
     parser.add_argument("--missing", action="store_true",
                         help="check missing single-owner site files except .pyc and .pyo")
-    parser.add_argument("--record-gaps", action="store_true",
+    inventory = parser.add_mutually_exclusive_group()
+    inventory.add_argument("--duplicate-projects", action="store_true",
+                           help="group installed dist-info folders by normalized project name")
+    inventory.add_argument("--record-gaps", action="store_true",
                         help="only inventory absent or incomplete installed RECORD files")
     args = parser.parse_args()
     if args.verify_singles and (args.wheel or args.record_gaps or not args.directory):
         parser.error("--verify-singles requires an installed scan without wheels or --record-gaps")
-    if args.record_gaps and (not args.directory or args.wheel or args.upgrade or args.commands
-                             or args.scripts_dir is not None or args.missing or args.import_shadows
-                             or args.expect_namespace or args.script_target):
-        parser.error("--record-gaps takes one site directory and optional --json")
+    if args.record_gaps or args.duplicate_projects:
+        if (not args.directory or args.wheel or args.upgrade or args.commands or args.verify_singles
+                or args.scripts_dir is not None or args.missing or args.import_shadows
+                or args.expect_namespace or args.script_target):
+            parser.error("inventory takes one site directory and optional --json")
     if args.upgrade and not (args.directory and args.wheel):
         parser.error("--upgrade requires a site directory and --wheel")
     if (args.scripts_dir is not None or args.missing) and args.wheel:
@@ -532,7 +556,9 @@ def main():
         parser.error("Supply a site directory or at least two wheels (one with --expect-namespace)")
     try:
         commands = {} if args.commands else None
-        if args.record_gaps:
+        if args.duplicate_projects:
+            report = duplicate_projects(args.directory)
+        elif args.record_gaps:
             report = record_gaps(args.directory)
         elif args.script_target:
             report = script_preview(args.wheel, args.script_target)
@@ -549,6 +575,10 @@ def main():
         return 2
     if args.json:
         print(json.dumps(report, indent=2))
+    elif args.duplicate_projects:
+        for group in report["duplicate_projects"]:
+            print(group["project"], ascii(group["owners"]))
+        print("Distributions:", report["distributions"], "Duplicates:", len(report["duplicate_projects"]))
     elif args.record_gaps:
         for gap in report["record_gaps"]:
             print(gap["status"], ascii(gap["owner"]))
@@ -614,7 +644,8 @@ def main():
             print("Command conflicts:", len(report["command_conflicts"]))
         print("Records:", report["records"], "External rows:", report["external_rows"],
               "Overlaps:", len(report["overlaps"]))
-    findings = ("changed_files", "record_gaps", "namespace_blockers", "import_shadows", "overlaps", "command_conflicts",
+    findings = ("duplicate_projects", "changed_files", "record_gaps", "namespace_blockers",
+                "import_shadows", "overlaps", "command_conflicts",
                 "script_overlaps", "missing_scripts",
                 "missing_files", "dropped_shared", "command_removal_risks", "script_conflicts")
     return int(any(report.get(key) for key in findings))
