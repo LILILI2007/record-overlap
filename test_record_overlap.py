@@ -39,6 +39,34 @@ class RecordTests(unittest.TestCase):
             self.assertTrue(p.stderr)
         return p.stdout
 
+    def test_changed_single(self):
+        self.record("a", ["data", digest(b"old"), "3"], ["ok", digest(b"ok"), ""],
+                    ["unhashed", "", ""], ["gone", "", ""], ["cache.pyc", digest(b""), ""])
+        for name in ("data", "ok", "unhashed"):
+            (self.root / name).write_bytes(b"new" if name == "data" else name.encode())
+        result = json.loads(self.cli(1, "--verify-singles", "--json"))
+        self.assertEqual(result["verified_files"], 2)
+        self.assertEqual(result["unverified_files"], 1)
+        self.assertEqual(result["changed_files"], [dict(path="data", owner="a.dist-info")])
+        self.assertEqual(result["missing_files"], [dict(path="gone", owner="a.dist-info")])
+        self.assertIn(b"changed", self.cli(1, "--verify-singles"))
+
+    def test_unknown_single_and_preview(self):
+        self.record("a", ["file", "sha512=other", ""])
+        (self.root / "file").touch()
+        self.cli(0, "--verify-singles", "--missing")
+        self.cli(2, "--verify-singles", "--record-gaps")
+        self.cli(2, "--verify-singles", "--wheel", "test.whl")
+
+    def test_shared_hash_only_in_overlaps(self):
+        for owner in ("a", "b"):
+            self.record(owner, ["shared", digest(b"old"), ""])
+        (self.root / "shared").touch()
+        result = json.loads(self.cli(1, "--verify-singles", "--json"))
+        self.assertEqual(result["verified_files"], 0)
+        self.assertEqual(result["changed_files"], [])
+        self.assertEqual(len(result["overlaps"]), 1)
+
     def test_record_gaps(self):
         self.record("a", ["a.py", "", ""])
         self.record("b")

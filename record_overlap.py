@@ -447,7 +447,29 @@ def missing_singles(root, claims, skip_cache=False):
     return missing
 
 
-def scan(directory, commands=None, scripts_dir=None, missing=False, shadows=False, namespaces=()):
+def verify_singles(root, claims):
+    changed, missing = [], []
+    checked = unsupported = 0
+    for path, owners in sorted(claims.items()):
+        if len(owners) != 1 or path.suffix.lower() in (".pyc", ".pyo"):
+            continue
+        owner, expected = next(iter(owners.items()))
+        supported = expected.startswith("sha256=")
+        actual = fingerprint(root, path, hash_file=supported)
+        if actual is None:
+            missing.append(dict(path=path.as_posix(), owner=owner))
+        elif not supported:
+            unsupported += 1
+        else:
+            checked += 1
+            if actual != expected:
+                changed.append(dict(path=path.as_posix(), owner=owner))
+    return dict(changed_files=changed, missing_files=missing,
+                verified_files=checked, unverified_files=unsupported)
+
+
+def scan(directory, commands=None, scripts_dir=None, missing=False, shadows=False, namespaces=(),
+         verify=False):
     root = Path(directory).resolve(strict=True)
     scripts = Path(scripts_dir).resolve(strict=True) if scripts_dir is not None else None
     if scripts is not None:
@@ -460,7 +482,9 @@ def scan(directory, commands=None, scripts_dir=None, missing=False, shadows=Fals
     if scripts is not None:
         report["script_overlaps"] = compare_claims(scripts, script_claims)
         report["missing_scripts"] = missing_singles(scripts, script_claims)
-    if missing:
+    if verify:
+        report.update(verify_singles(root, claims))
+    elif missing:
         report["missing_files"] = missing_singles(root, claims, skip_cache=True)
     return report
 
@@ -481,11 +505,15 @@ def main():
     parser.add_argument("--script-target", choices=("posix", "posix-insensitive", "windows"),
                         help="only compare wheel scripts and generated launcher filenames")
     parser.add_argument("--scripts-dir", help="check installed RECORD overlaps in Scripts or bin")
+    parser.add_argument("--verify-singles", action="store_true",
+                        help="include --missing and compare SHA-256 for single-owner site files")
     parser.add_argument("--missing", action="store_true",
                         help="check missing single-owner site files except .pyc and .pyo")
     parser.add_argument("--record-gaps", action="store_true",
                         help="only inventory absent or incomplete installed RECORD files")
     args = parser.parse_args()
+    if args.verify_singles and (args.wheel or args.record_gaps or not args.directory):
+        parser.error("--verify-singles requires an installed scan without wheels or --record-gaps")
     if args.record_gaps and (not args.directory or args.wheel or args.upgrade or args.commands
                              or args.scripts_dir is not None or args.missing or args.import_shadows
                              or args.expect_namespace or args.script_target):
@@ -511,7 +539,8 @@ def main():
         elif args.wheel:
             report = preflight(args.directory, args.wheel, commands, args.upgrade, args.import_shadows, namespaces)
         else:
-            report = scan(args.directory, commands, args.scripts_dir, args.missing, args.import_shadows, namespaces)
+            report = scan(args.directory, commands, args.scripts_dir, args.missing, args.import_shadows, namespaces,
+                          args.verify_singles)
         if args.commands:
             report["command_conflicts"] = command_conflicts(commands, args.wheel)
     except (OSError, ValueError, RuntimeError, csv.Error, zipfile.BadZipFile,
@@ -536,6 +565,11 @@ def main():
             for item in report["dropped_shared"]:
                 print("Dropped shared path:", ascii(item["path"]), "removed:", ascii(item["removed"]),
                       "remaining:", ascii(item["remaining"]))
+        if args.verify_singles:
+            print("Single-owner hashes compared:", report["verified_files"],
+                  "Without supported hash:", report["unverified_files"])
+            for item in report["changed_files"]:
+                print("changed", ascii(item["path"]), ascii(item["owner"]))
         for item in report.get("missing_files", []):
             print("Missing file:", ascii(item["path"]), ascii(item["owner"]))
         for item in report.get("missing_scripts", []):
@@ -580,7 +614,7 @@ def main():
             print("Command conflicts:", len(report["command_conflicts"]))
         print("Records:", report["records"], "External rows:", report["external_rows"],
               "Overlaps:", len(report["overlaps"]))
-    findings = ("record_gaps", "namespace_blockers", "import_shadows", "overlaps", "command_conflicts",
+    findings = ("changed_files", "record_gaps", "namespace_blockers", "import_shadows", "overlaps", "command_conflicts",
                 "script_overlaps", "missing_scripts",
                 "missing_files", "dropped_shared", "command_removal_risks", "script_conflicts")
     return int(any(report.get(key) for key in findings))

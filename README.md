@@ -272,6 +272,28 @@ each path is checked. Single-owner `.pyc` and `.pyo` files are skipped
 even for bytecode-only packages. A missing file alone cannot identify the
 cause. Files absent from all remaining records cannot be detected.
 
+## Find stale files in a reused install directory
+
+A successful pip install with --target can leave an existing directory
+untouched after a warning. All paths can exist while a module still
+contains the previous build. Check a trusted, stable site directory with
+
+~~~sh
+python record_overlap.py ./target --verify-singles --json
+~~~
+
+This includes --missing and streams single-owner files with recorded
+SHA-256 digests. JSON verified_files counts comparisons, including any
+mismatches listed in changed_files. Missing paths appear in missing_files.
+Either list triggers exit 1. Present files without a supported digest
+count as unverified_files and do not fail this check. Single-owner .pyc
+and .pyo files are excluded. Shared paths stay in overlaps. External
+rows are outside this check. Large installations may take time to read.
+
+A mismatch can reflect intentional edits. RECORD is local metadata and
+cannot prove authenticity. Compare with a fresh installation in a separate
+directory before deciding how to handle stale files.
+
 ## Inventory gaps before comparing owners
 
 ```sh
